@@ -369,10 +369,19 @@ class SMOG3SPN2Model(CGModel, Mixin3SPN2ConfigParser):
         dict_cross_stackings = {}
         for b in ['A', 'T', 'C', 'G']:
             force = functional_terms.dna_3spn2_cross_stacking_term(self.use_pbc, cutoff, force_group)
+            # lxc edit (U1): multiply this cross-stacking term by a 0/1 mask M.
+            # M=0 for the same strand and residue separation <=3; otherwise M=1.
+            # delta(0)=1 and step(0)=1, so the threshold 3+1 allows separation 4.
+            # Chain/residue IDs are fixed labels, not particle positions. Moving
+            # beads at residues 10 and 13 does not change their sequence separation.
+            # Thus dM/dx=0, U_new=M*U_old and F_new=M*F_old: an excluded pair
+            # contributes zero energy AND force; an allowed pair is unchanged.
+            # The GPU evaluates M without storing the extra +/-3 exclusions.
             force.setEnergyFunction(
                 f'(1-delta(donor_chain-acceptor_chain)*'
                 f'(1-step(abs(donor_residue-acceptor_residue)-{max_delta_resSeq + 1})))*'
                 + force.getEnergyFunction())
+            # Names bind to the chain/residue values appended in addDonor/addAcceptor.
             for name in ['donor_chain', 'donor_residue']:
                 force.addPerDonorParameter(name)
             for name in ['acceptor_chain', 'acceptor_residue']:
@@ -410,7 +419,10 @@ class SMOG3SPN2Model(CGModel, Mixin3SPN2ConfigParser):
             donors['donor_id'] = list(range(len(donors.index)))
             acceptors['acceptor_id'] = list(range(len(acceptors.index)))
             # use more efficient method instead of looping over all the donors and acceptors
-            # lxc edit (U1): the mask above also excludes separation three.
+            # lxc edit (U1): explicitly skip nearby shared-particle geometries
+            # before evaluating angles; multiplying an undefined angle by zero
+            # is unsafe. The +/-2 list needs at most four complementary neighbors
+            # per donor/acceptor, within the GPU limit; M handles +/-3 above.
             for i in donors.index:
                 donor_id = int(donors.loc[i, 'donor_id'])
                 for delta_resSeq in range(-2, 3):
