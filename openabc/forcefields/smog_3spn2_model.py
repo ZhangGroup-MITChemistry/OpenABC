@@ -343,6 +343,10 @@ class SMOG3SPN2Model(CGModel, Mixin3SPN2ConfigParser):
         
         """
         print('Add DNA cross stackings.')
+        # lxc edit (U1): mask the full three-residue same-strand window.
+        # Keep <=2-residue explicit exclusions for shared-particle geometries
+        # within CUDA/OpenCL's four-exclusion limit per donor/acceptor.
+        max_delta_resSeq = 3
         cross_definition = self.cross_definition[self.cross_definition['DNA'] == self.dna_type].copy()
         cross_definition = cross_definition.set_index(['Base_d1', 'Base_a1', 'Base_a3'])
         atoms = self.atoms.copy()
@@ -365,6 +369,14 @@ class SMOG3SPN2Model(CGModel, Mixin3SPN2ConfigParser):
         dict_cross_stackings = {}
         for b in ['A', 'T', 'C', 'G']:
             force = functional_terms.dna_3spn2_cross_stacking_term(self.use_pbc, cutoff, force_group)
+            force.setEnergyFunction(
+                f'(1-delta(donor_chain-acceptor_chain)*'
+                f'(1-step(abs(donor_residue-acceptor_residue)-{max_delta_resSeq + 1})))*'
+                + force.getEnergyFunction())
+            for name in ['donor_chain', 'donor_residue']:
+                force.addPerDonorParameter(name)
+            for name in ['acceptor_chain', 'acceptor_residue']:
+                force.addPerAcceptorParameter(name)
             dict_cross_stackings[b] = force
         donor_dict = {i: [] for i in ['A', 'T', 'C', 'G']}
         acceptor_dict = {i: [] for i in ['A', 'T', 'C', 'G']}
@@ -378,7 +390,7 @@ class SMOG3SPN2Model(CGModel, Mixin3SPN2ConfigParser):
                 force = dict_cross_stackings[a1n]
                 col = ['T0CS_2', 'rng_cs2', 'eps_cs2', 'alpha_cs2', 'Sigma_2']
                 p = cross_definition.loc[(_dna_WC_pair_dict[a1n], a1n, a3n), col].tolist()
-                force.addDonor(a1, a2, a3, p)
+                force.addDonor(a1, a2, a3, p + [int(i[0]), int(i[1])])
                 donor_dict[a1n].append(a1)
             k = (i[0], i[1] - 1, 'B')
             if k in bases.index:
@@ -386,7 +398,7 @@ class SMOG3SPN2Model(CGModel, Mixin3SPN2ConfigParser):
                 force = dict_cross_stackings[_dna_WC_pair_dict[a1n]]
                 col = ['t03', 'T0CS_1', 'rng_cs1', 'rng_bp', 'eps_cs1', 'alpha_cs1', 'Sigma_1']
                 p = cross_definition.loc[(_dna_WC_pair_dict[a1n], a1n, a3n), col].tolist()
-                force.addAcceptor(a1, a2, a3, p)
+                force.addAcceptor(a1, a2, a3, p + [int(i[0]), int(i[1])])
                 acceptor_dict[_dna_WC_pair_dict[a1n]].append(a1)
         # set exclusions
         for b in ['A', 'T', 'C', 'G']:
@@ -398,13 +410,10 @@ class SMOG3SPN2Model(CGModel, Mixin3SPN2ConfigParser):
             donors['donor_id'] = list(range(len(donors.index)))
             acceptors['acceptor_id'] = list(range(len(acceptors.index)))
             # use more efficient method instead of looping over all the donors and acceptors
-            # lxc edit (U1): match LAMMPS exclusions through three residues
-            # for standard three-bead ordering (atom-tag separation <=10).
-            # CUDA may need a mask if exclusions exceed four per donor/acceptor.
-            max_delta_resSeq = 3
+            # lxc edit (U1): the mask above also excludes separation three.
             for i in donors.index:
                 donor_id = int(donors.loc[i, 'donor_id'])
-                for delta_resSeq in range(-1*max_delta_resSeq, max_delta_resSeq + 1):
+                for delta_resSeq in range(-2, 3):
                     j = (i[0], i[1] + delta_resSeq, 'B')
                     if j in acceptors.index:
                         acceptor_id = int(acceptors.loc[j, 'acceptor_id'])
