@@ -398,7 +398,10 @@ class SMOG3SPN2Model(CGModel, Mixin3SPN2ConfigParser):
             donors['donor_id'] = list(range(len(donors.index)))
             acceptors['acceptor_id'] = list(range(len(acceptors.index)))
             # use more efficient method instead of looping over all the donors and acceptors
-            max_delta_resSeq = 2
+            # lxc edit (U1): match LAMMPS exclusions through three residues
+            # for standard three-bead ordering (atom-tag separation <=10).
+            # CUDA may need a mask if exclusions exceed four per donor/acceptor.
+            max_delta_resSeq = 3
             for i in donors.index:
                 donor_id = int(donors.loc[i, 'donor_id'])
                 for delta_resSeq in range(-1*max_delta_resSeq, max_delta_resSeq + 1):
