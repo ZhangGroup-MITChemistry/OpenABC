@@ -1,69 +1,144 @@
-# README-explicit-ion-nucl-dev
+# Explicit ions in the SMOG + 3SPN2 nucleosome model
 
-This is the note for the development of the branch "explicit-ion-nucl-dev". This branch is developed for doing explicit ion simulation of nucleosomes. The model was first applied in Ref [1] in LAMMPS, and here we aim to move the model to OpenMM thus we can use GPU acceleration. Basically the model is to add explicit ions to the SMOG+3SPN2 model framework with certain modifications. 
+[`SMOG3SPN2ExplicitIonModel`](openabc/forcefields/smog_3spn2_explicit_ion_model.py)
+implements the explicit-ion model of Lin and Zhang [1] in OpenMM. It adds
+Na⁺ (`NA`), Mg²⁺ (`MG`) and Cl⁻ (`CL`) to coarse-grained protein and DNA.
+The model uses periodic electrostatics with explicit ions providing the screening.
 
-We mainly modify nonbonded terms, which include nonbonded contacts (including VDWL and hydration) and electrostatic interactions. There are three new types of CG atoms: sodium, magnesium, and chloride ions. For the modifications, our main challenge is: the electrostatic interactions require PME and some electrostatic pairs have distance dependent dielectric. Such distance dependent dielectric converges to constant at long distance. We use constant dielectric PME with additional term to correct the dielectric effects at short distance range. 
+For a periodic system, call `model.parse_all_exclusions()` before
+`model.add_all_vdwl_elec()`. The latter adds both [nonbonded forces](openabc/forcefields/functional_terms/nonbonded_terms.py)
+with the same excluded pairs. The separate `add_all_vdwl()` and `add_all_elec()`
+methods are disabled for this model.
 
-We use AA* to represent amino acids with positive (AA+) or negative (AA-) charges, respectively. 
+| Default force group | OpenMM force | Contributions |
+|---|---|---|
+| 11 | `CustomNonbondedForce` | Lennard-Jones (LJ), hydration and the short-range dielectric correction |
+| 12 | `NonbondedForce` | Particle mesh Ewald (PME) electrostatics at a relative dielectric of 78 |
+
+To compare electrostatic energies, add just the dielectric correction from
+group 11 to the PME energy in group 12. Summing both groups in full gives
+the total nonbonded energy.
 
 ## Nonbonded potential
 
-The nonbonded potential is
-
 $$
-U_{nonbonded}=U_{vdwl}+U_{hydr}+U_{elec}
+U_{\mathrm{nonbonded}} = U_{\mathrm{LJ}} + U_{\mathrm{hydr}} + U_{\mathrm{PME}} + U_{\mathrm{corr}}.
 $$
 
-We will explain each term below.
+The [parameter table](openabc/forcefields/parameters/smog_3spn2_explicit_ion_parameters.csv)
+uses nm and kJ/mol. `P` denotes a DNA phosphate, `AA+` denotes ARG or LYS,
+and `AA-` denotes ASP or GLU. The model treats HIS as neutral.
 
-### Van der Waals term
+### Lennard-Jones interactions
 
-$U_{vdwl}$ is the Van der Waals potential described as LJ potential. This term is involved for all the interactions between protein, DNA, and ions (i.e. between all the i-j pairs, i is from protein or D or I, j is from protein or D or I).
-
-$$
-U_{vdwl}=4\epsilon\left[\left(\frac{\sigma}{r}\right)^{12} - \left(\frac{\sigma}{r}\right)^{6}\right]
-$$
-
-For $U_{vdwl}$, existing vdwl parameters in SMOG+3SPN2 are inherited except: (1) phosphate-phosphate vdwl parameters change; (2) protein-DNA vdwl cutoff changes. vdwl parameters involving ions and phosphate-phosphate pair parameters are shown in Tables 1 and 2 of ref [1]. Protein-DNA vdwl cutoff is changed to $2^{1/6}\sigma$, where $\sigma=0.57 nm$. 
-
-### Hydration term
-
-$U_{hydr}$ is the hydration term. This term is motivated by the hydration shell. The potential is 
+For each interacting pair, the model subtracts the LJ energy at the pair's
+cutoff $r_c$ and sets the energy to zero beyond it.
 
 $$
-U_{hydr} = \frac{H}{\sigma_h \sqrt{2\pi}} \exp\left[-\frac{(r-r_{mh})^2}{2\sigma_h^2}\right]
+V(r) = 4\epsilon\left[\left(\frac{\sigma}{r}\right)^{12} - \left(\frac{\sigma}{r}\right)^6\right],
+\qquad U_{\mathrm{LJ}}(r) = V(r) - V(r_c) \quad (r \le r_c).
 $$
 
-Note this term only exists between two charged species except when both CG atoms are charged amino acids (i.e. except (AA*, AA*) pairs). Charged species include phosphate, ions, and AA*. Some pairs have two sets of hydration potentials, while other pairs only have one set. The parameters are shown in Table 1 of ref [1]. In the code, we use notations $\mu = r_{mh}$, $\eta = \sigma_h$, $\gamma = \frac{H}{\sigma_h \sqrt{2\pi}}$. So that the hydration potential is written as
+The Weeks–Chandler–Andersen (WCA) cutoff $r_c = 2^{1/6}\sigma$ leaves only
+the repulsive part of the shifted potential. The following cutoffs apply to
+the LJ term alone. Hydration and the dielectric correction have separate ranges.
+
+| Pair | LJ cutoff |
+|---|---|
+| Protein–DNA | WCA with $\sigma = 0.57$ nm |
+| Ion–protein, including all six ion–`AA+` and ion–`AA-` combinations | WCA with the ion-specific $\sigma$ |
+| Ion–DNA sugar or base | WCA with the pair-specific $\sigma$ |
+| Ion–phosphate, ion–ion and phosphate–phosphate | 1.2 nm |
+
+Protein–protein pairs use the [Miyazawa–Jernigan parameters](openabc/forcefields/parameters/pp_MJ.csv).
+Other DNA–DNA pairs retain the 3SPN2 parameters.
+
+### Hydration
+
+A pair can have zero, one or two Gaussian hydration terms. The model shifts
+each active Gaussian to zero at $r_h = 1.2$ nm and omits it beyond that distance.
 
 $$
-U_{hydr} = \gamma \exp{\left[-\frac{(r-\mu)^2}{2\eta^2}\right]}
+G(r) = \gamma \exp\left[-\frac{(r-\mu)^2}{2\eta^2}\right],
+\qquad U_{\mathrm{hydr}}(r) = \sum_k [G_k(r)-G_k(r_h)] \quad (r \le r_h).
 $$
 
-The cutoff for the each hydration term is set as $\mu + 10\eta$ so that the numerical error due to cutoff is negligible. 
-
-### Electrostatic term
-
-Since the ions are explicit, the electrostatic interactions are unscreened Coulombic interactions. The electrostatic potential is 
-
-$$
-U_{elec} = \frac{q_i q_j}{4 \pi \epsilon_0 \epsilon_D r}
-$$
-
-where $\epsilon_0$ is the vacuum permittivity and $\epsilon_D$ is the dielectric. For pairs (AA*, AA*) and (AA*, P), the dielectric is constant $\epsilon_D=78.0$, while for other pairs, dielectric is distance dependent
+The [parameter generator](openabc/forcefields/parameters/parse_smog_3spn2_explicit_ion_parameters.py)
+converts the LAMMPS `gauss/cut` coefficients to OpenMM units. In LAMMPS
+`real` units, $H$ is in kcal·Å/mol, so the width used to normalize the
+amplitude must also be in Å. OpenMM uses nm for the center $\mu$ and width
+$\eta$ when evaluating the exponential.
 
 $$
-\epsilon_D(r) = \frac{78.0 + 5.2}{2} + \frac{78.0 - 5.2}{2} \tanh\left(\frac{r-r_{D}}{\zeta}\right)
+\gamma = \frac{4.184\,H}{\sqrt{2\pi}\,\eta_{\text{Å}}},
+\qquad \eta_{\text{Å}} = 10\,\eta_{\mathrm{nm}}.
 $$
 
-with $r_D$ and $\zeta$ values shown in Table of 1 of ref [1] (they are named as $r_{m\epsilon}$ and $\sigma_\epsilon$ in ref [1]). Be careful that there is a typo in ref [1] for the equation, and the correct form is from LAMMPS `pair_style coul/diel`. 
+For the first Na⁺–phosphate Gaussian, $H = 3.15488$ kcal·Å/mol and
+$\eta = 0.057$ nm give $\gamma = 9.238676$ kJ/mol. Using 0.057 in the
+normalization instead of 0.57 would inflate the amplitude tenfold.
 
-In practice, for those pairs with distance dependent dielectric, we correct the potential at distance $r \leq r_D + 10\zeta$ range. Dielectric beyond $r_D + 10\zeta$ can be viewed as constant 78.0. In practice, we use `NonbondedForce` with PME to compute the electrostatic interactions with constant dielectric, and for those electrostatic pairs with distance dependent dielectric, we apply `CustomNonbondedForce` to correct within distance range $r \leq r_D + 10\zeta$. 
+### Electrostatics
 
+OpenABC passes $q_i/\sqrt{78}$ to PME for every particle. This scales the
+charge product by $1/78$ for both the direct and reciprocal contributions.
+OpenMM's default PME cutoff and Ewald error tolerance are unchanged.
 
+Charged amino acid pairs and charged amino acid–phosphate pairs use a constant
+relative dielectric of 78. For phosphate–phosphate pairs and ions interacting
+with charged species, the dielectric varies with distance.
 
-## References
-[1] Lin, Xingcheng, and Bin Zhang. "Explicit ion modeling predicts physicochemical interactions for chromatin organization." Elife 12 (2024): RP90073.
+$$
+\epsilon_D(r) = 41.6 + 36.4 \tanh\left(\frac{r-r_D}{\zeta}\right).
+$$
 
+The short-range correction uses the **original, unscaled charges** $q_i$ and
+$q_j$ in units of the elementary charge. It subtracts the contribution already
+included in PME. Here $k_e$ is the Coulomb constant in OpenMM units.
 
+$$
+U_{\mathrm{corr}}(r) = k_e \frac{q_i q_j}{r}
+\left[\frac{1}{\epsilon_D(r)} - \frac{1}{78}\right]
+\quad (r \le r_D + 10\zeta).
+$$
 
+Beyond that cutoff, only the PME contribution remains for electrostatics.
+The pair parameters $r_D$ and $\zeta$ correspond to $r_{m\epsilon}$ and
+$\sigma_\epsilon$ in Table 1 of [1].
+
+## Validation summary
+
+All six [regression tests](tests/test_explicit_ion.py) passed locally on macOS
+with OpenMM 8.4 using the CPU and Reference platforms. Run them from the
+repository root in a Python environment with the OpenABC dependencies.
+
+```sh
+python -m unittest discover -s tests -p test_explicit_ion.py -v -b
+```
+
+| Check | What passed |
+|---|---|
+| PME configuration | Charge scaling for protein, DNA and ions, plus the default cutoff and Ewald tolerance |
+| LAMMPS coefficients | 20 hydration amplitudes and 6 charged protein–ion LJ cutoffs match the archived log |
+| Parameter regeneration | All 34 regenerated rows match the packaged CSV numerically, with the same atom labels and missing values |
+| Ion–protein pairs | Short-range energies and forces for Na⁺, Mg²⁺ and Cl⁻ paired with ARG and ASP |
+| Ion–DNA and ion–ion pairs | Short-range energies and forces for 3 ion–phosphate and 6 ion–ion combinations |
+| 1APL snapshot | 215 particle charges, 990 matching exclusions, the OpenMM short-range energy and the factor of 78 in PME energies and forces |
+
+The 15 pair checks use coefficients from the [LAMMPS log](tests/check-explicit-ion/lammps-output/log.lammps.0)
+to evaluate energies independently and estimate forces by finite differences.
+The [1APL test](tests/check-explicit-ion/README.md) reads DNA types from the
+LAMMPS data file because the second strand differs from the PDB. It evaluates
+one saved frame without running MD.
+
+### Validation limits
+
+These checks use OpenABC's pair-dependent dielectric correction
+cutoff. For Na⁺–Cl⁻ it is 2.45 nm, while the archived LAMMPS run used a fixed
+1.2 nm for `coul/diel`. The tests do not establish agreement of total energies
+and forces between engines or validate GPU execution.
+
+## Reference
+
+[1] Xingcheng Lin and Bin Zhang. “Explicit ion modeling predicts physicochemical
+interactions for chromatin organization.” *eLife* 12, RP90073 (2024).
