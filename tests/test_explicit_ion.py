@@ -2,7 +2,10 @@
 
 import csv
 import math
+import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -25,6 +28,7 @@ TESTS = Path(__file__).resolve().parent
 PARAMETERS = TESTS.parent / 'openabc' / 'forcefields' / 'parameters'
 FIXTURE = TESTS / 'check-explicit-ion'
 LAMMPS = FIXTURE / 'lammps-output'
+PARAMETER_CSV = 'smog_3spn2_explicit_ion_parameters.csv'
 
 
 def make_system(atoms):
@@ -41,6 +45,17 @@ def make_system(atoms):
 
 
 class ExplicitIonTests(unittest.TestCase):
+    def test_parameter_regeneration(self):
+        # The generator writes to its working directory. Preserve 'NA' as sodium.
+        generator = PARAMETERS / 'parse_smog_3spn2_explicit_ion_parameters.py'
+        env = dict(os.environ, PYTHONPATH=str(TESTS.parent))
+        with TemporaryDirectory() as tmp:
+            subprocess.run([sys.executable, str(generator)], cwd=tmp, env=env, check=True)
+            options = dict(keep_default_na=False, na_values=['N/A'])
+            expected = pd.read_csv(PARAMETERS / PARAMETER_CSV, **options)
+            actual = pd.read_csv(Path(tmp) / PARAMETER_CSV, **options)
+            pd.testing.assert_frame_equal(actual, expected, rtol=1e-12, atol=1e-14)
+
     def test_pme_charges_and_defaults(self):
         system = make_system([('CA', 'ARG'), ('CA', 'ASP'), ('CA', 'ALA'),
                               ('P', 'DA'), ('S', 'DA'), ('NA', 'NA'),
@@ -55,7 +70,7 @@ class ExplicitIonTests(unittest.TestCase):
         np.testing.assert_allclose(charges, np.array([1, -1, 0, -1, 0, 1, 2, -1]) / math.sqrt(78))
 
     def test_lammps_parameters(self):
-        with (PARAMETERS / 'smog_3spn2_explicit_ion_parameters.csv').open() as f:
+        with (PARAMETERS / PARAMETER_CSV).open() as f:
             rows = {(r['atom_type1'], r['atom_type2']): r for r in csv.DictReader(f)}
         # Atom types in the 1APL LAMMPS data file. The CSV groups ARG/LYS and ASP/GLU.
         types = {1: 'P', 16: 'AA+', 18: 'AA-', 20: 'AA-', 26: 'AA+',
@@ -86,38 +101,66 @@ class ExplicitIonTests(unittest.TestCase):
         self.assertEqual(sum(column == 'cutoff_lj' for _, column in checked), 6)
 
     def test_ion_protein_short_range_energy_and_force(self):
-        # LAMMPS coefficients for each ion with a charged amino acid.
-        # Charge, sigma, r_D, zeta (nm), then two (H, center, width) sets in real units.
-        ions = {
-            'NA': (1, 0.4065, 0.344, 0.125, (3.15488, 4.1, 0.57), (0.47801, 6.5, 0.4)),
-            'MG': (2, 0.3556, 0.375, 0.100, (1.29063, 6.1, 0.50), (0.97992, 8.3, 1.2)),
-            'CL': (-1, 0.48725, 0.420, 0.050, (0.83652, 6.7, 1.5), (0.47801, 5.6, 0.4)),
-        }
-        for ion, params in ions.items():
-            for residue, charge in [('ASP', -1), ('ARG', 1)]:
+        for ion in ('NA', 'MG', 'CL'):
+            for residue in ('ASP', 'ARG'):
                 with self.subTest(ion=ion, residue=residue):
-                    self.check_pair(ion, residue, charge, *params)
+                    self.check_pair(residue, ion)
 
-    def check_pair(self, ion, residue, charge, ion_charge, sigma, r_d, zeta, first, second):
-        product = ion_charge * charge
-        peaks = [first, second] if product < 0 else [first]
+    def test_ion_dna_and_ion_ion_short_range_energy_and_force(self):
+        ions = ('NA', 'MG', 'CL')
+        for i, ion in enumerate(ions):
+            for partner in ('P',) + ions[:i + 1]:
+                with self.subTest(partner=partner, ion=ion):
+                    self.check_pair(partner, ion)
+
+    def check_pair(self, partner, ion):
+        # Read independent coefficients in LAMMPS real units, including pairs
+        # with zero, one or two Gaussian terms. The log lists smaller types first.
+        types = {'P': 1, 'ARG': 16, 'ASP': 18, 'NA': 35, 'MG': 36, 'CL': 37}
+        charges = {'P': -1, 'ARG': 1, 'ASP': -1, 'NA': 1, 'MG': 2, 'CL': -1}
+        product = charges[partner] * charges[ion]
+        prefix = ['pair_coeff', str(types[partner]), str(types[ion])]
+        peaks = []
+        lj_params = dielectric_params = None
+        for line in (LAMMPS / 'log.lammps.0').read_text().splitlines():
+            fields = line.split('#', 1)[0].split()
+            if fields[:3] != prefix:
+                continue
+            if fields[3] == 'lj/cut':
+                lj_params = [float(v) for v in fields[4:]]
+            elif fields[3:5] == ['coul/diel', '78']:
+                dielectric_params = [float(v) / 10 for v in fields[5:]]
+            elif fields[3] == 'gauss/cut':
+                peaks.append(tuple(map(float, fields[5:8])))
+        self.assertIsNotNone(lj_params)
+        self.assertIsNotNone(dielectric_params)
+        epsilon, sigma = lj_params[0] * 4.184, lj_params[1] / 10
+        cutoff = lj_params[2] / 10 if len(lj_params) == 3 else 1.2
+        r_d, zeta = dielectric_params
+        atom = {'P': ('P', 'DA'), 'ARG': ('CA', 'ARG'), 'ASP': ('CA', 'ASP')}.get(
+            partner, (partner, partner))
+
+        def lj(r):
+            x = (sigma / r)**6
+            return 4 * epsilon * x * (x - 1)
 
         def energy(r):
-            x = (sigma / r)**6
-            lj = 4 * 0.239 * 4.184 * (x - 0.5)**2 if x > 0.5 else 0.0
-            hydration = 0.0
-            for height, center, width in peaks:
-                gamma = height * 4.184 / (width * math.sqrt(2 * math.pi))
-                hydration += gamma * (math.exp(-0.5 * ((10 * r - center) / width)**2)
+            value = lj(r) - lj(cutoff) if r < cutoff else 0.0
+            if r < 1.2:
+                for height, center, width in peaks:
+                    gamma = height * 4.184 / (width * math.sqrt(2 * math.pi))
+                    value += gamma * (math.exp(-0.5 * ((10 * r - center) / width)**2)
                                       - math.exp(-0.5 * ((12 - center) / width)**2))
-            dielectric = 41.6 + 36.4 * math.tanh((r - r_d) / zeta)
-            return lj + hydration + product * 138.935458 * (1 / dielectric - 1 / 78) / r
+            # OpenABC uses a pair-dependent cutoff for the PME correction.
+            if r < r_d + 10 * zeta:
+                dielectric = 41.6 + 36.4 * math.tanh((r - r_d) / zeta)
+                value += product * 138.935457644 * (1 / dielectric - 1 / 78) / r
+            return value
 
-        system = make_system([(ion, ion), ('CA', residue)])
+        system = make_system([(ion, ion), atom])
         context = mm.Context(system, mm.VerletIntegrator(0.001), mm.Platform.getPlatformByName('Reference'))
-        cutoff = 2**(1 / 6) * sigma
-        # Sample both sides of the LJ cutoff and the slope of each hydration peak.
-        distances = [cutoff - 0.025, cutoff + 0.025]
+        # Include a contact distance even for pairs with no hydration peaks.
+        distances = [sigma, cutoff - 0.025, cutoff + 0.025]
         distances.extend((center - width / 2) / 10 for _, center, width in peaks)
         for r in distances:
             context.setPositions([[0, 0, 0], [r, 0, 0]])

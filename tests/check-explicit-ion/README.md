@@ -3,13 +3,19 @@
 From the repository root, run the tests in a Python environment with OpenABC's dependencies.
 
 ```sh
-python -m unittest discover -s tests -p test_explicit_ion.py -v
+python -m unittest discover -s tests -p test_explicit_ion.py -v -b
 ```
 
 The tests use OpenMM's CPU and Reference platforms. They need no GPU, X3DNA,
-LAMMPS executable or MD integration. They check PME charges and defaults,
-hydration amplitudes and LJ cutoffs against the LAMMPS log, and short-range
-energies and forces for Na⁺, Mg²⁺ and Cl⁻ paired with ARG and ASP.
+LAMMPS executable or MD integration. They regenerate the parameter CSV in a
+temporary directory and compare all 34 rows with the packaged values. They
+also check PME charges and defaults, hydration amplitudes and LJ cutoffs.
+
+Pair tests cover Na⁺, Mg²⁺ and Cl⁻ with ARG, ASP, DNA phosphate and each other
+(15 combinations including like ions). They use coefficients from the LAMMPS
+log to calculate short-range energies and finite-difference forces. The tests
+use OpenABC's dielectric correction cutoff of `r_D + 10*zeta`. The archived
+LAMMPS run used a fixed 1.2 nm cutoff for that term.
 
 The single-frame test uses the 215 particles in `lammps-output`. Particles
 1–59 are Cα beads from chain C of 1APL, 60–183 are DNA, and 184–215 are Na⁺.
