@@ -227,6 +227,10 @@ class TestNativePairs(unittest.TestCase):
                                     [2.092, 0.64, 0.04, 2.092e-5]], rtol=1e-12, atol=0)
         self.assertEqual(parser.protein_bonds.k_bond.iloc[0], 140000)
         self.assertIn((1, 44), set(map(tuple, parser.protein_exclusions.values)))
+        parser.parse_mol(get_native_pairs=False)
+        self.assertFalse(hasattr(parser, 'native_pairs'))
+        self.assertNotIn((1, 44), set(map(tuple, parser.protein_exclusions.values)))
+        self.assertIn((1, 2), set(map(tuple, parser.protein_exclusions.values)))
         parser.parse_mol(native_pair_file=self.path, native_atom_ids=range(59, 0, -1),
                          exclude_native_pairs=False)
         np.testing.assert_array_equal(parser.native_pairs[['a1', 'a2']], [[14, 57], [48, 53]])
