@@ -3,7 +3,7 @@
 From the repository root, run the tests in a Python environment with OpenABC's dependencies.
 
 ```sh
-python -m unittest discover -s tests -p test_explicit_ion.py -v -b
+python -m unittest discover -s tests -p 'test_explicit_ion*.py' -v -b
 ```
 
 The tests use OpenMM's CPU and Reference platforms. They need no GPU, X3DNA,
@@ -26,3 +26,19 @@ The second DNA strand differs from the PDB, so the test reads DNA types from
 and the factor of 78 in PME energies and forces using the same coordinates.
 This validates the nonbonded terms locally. A direct comparison of total
 energies between engines would require matching LAMMPS output for that frame.
+
+## Optional native contact check
+
+Save the [public 1APL list](https://github.com/ZhangGroup-MITChemistry/Explicit_Ion_Chromatin/blob/c38af2f2f090c66492af4340516f2c5b5eee9516/Examples/protein_DNA/setup/post_processing/prot_list_files/ca_pair_list.txt)
+as `ca_pair_list.txt` and run the following command from the repository root.
+
+```sh
+PYTHONPATH=. python tests/check-explicit-ion/validate_native_pairs.py ca_pair_list.txt
+```
+
+The script evaluates group 4 on the saved DCD frame. It independently
+reads the source list in real units and evaluates the shifted
+[USER-SMOG potential](https://github.com/ZhangGroup-MITChemistry/Explicit_Ion_Chromatin/blob/c38af2f2f090c66492af4340516f2c5b5eee9516/Code/USER-SMOG/pair_list.cpp).
+It checks the energy within 1e-10 kJ/mol and every force component within
+1e-6 kJ/mol/nm using central differences with a 1e-6 nm displacement.
+The standard test suite uses small local examples and needs no download.

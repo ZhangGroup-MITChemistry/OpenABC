@@ -126,6 +126,96 @@ for every pair with a dielectric correction. The correction is unshifted
 below the specified distance and zero at and above it, so there can be a
 small energy discontinuity. LJ, hydration and PME retain their own cutoffs.
 
+## Optional reference comparisons
+
+These options follow Xingcheng Lin's December 14, 2026 comparison report.
+The default SMOG shadow search, nonbonded forces and PME settings are unchanged.
+
+### PME tolerance and real-space cutoff (P4/P5)
+
+Use a single call to add the nonbonded forces after setting up the periodic
+System and exclusions. The example uses the report's settings for a 20 nm cube.
+
+```python
+from openmm import unit
+
+model.add_all_vdwl_elec(
+    dielectric_cutoff=1.2 * unit.nanometer,
+    pme_ewald_tolerance=1e-6,
+    pme_cutoff=4.5 * unit.nanometer,
+)
+```
+
+Each option is independent. Omit either PME option to keep its OpenMM
+default. The tolerance must be between 0 and 0.5, exclusive. Use a finite
+positive length for the real-space cutoff and keep it within half the
+smallest box dimension throughout the simulation. Changing the PME cutoff
+can change the mesh, computational cost and numerical error.
+
+### Native contacts from a LAMMPS list (U2)
+
+Parse the protein before appending it to the model. Supply a list for
+this protein and a mapping from local CA order to source atom IDs.
+
+```python
+from openabc.forcefields.parsers import SMOGParser
+
+protein = SMOGParser.from_atomistic_pdb("protein.pdb", "ca.pdb", default_parse=False)
+protein.parse_mol(native_pair_file="ca_pair_list.txt", native_atom_ids=ca_ids)
+model.append_mol(protein)
+```
+
+Omit `native_atom_ids` for IDs 1 through N in CA order. Import replaces
+the shadow search and determines the native exclusions unless
+`exclude_native_pairs=False`. The parser applies no additional
+`bonded_energy_scale` to the imported contacts.
+
+Use shifted USER-SMOG rows of the form `id1 id2 ca epsilon mu sigma a cutoff`
+in LAMMPS real units. The [importer](openabc/utils/lammps.py) converts
+lengths from Å to nm, sets `epsilon_G = 4.184 * epsilon` and uses
+`alpha_G = 4.184 * epsilon * a / 10**12` in kJ/mol nm¹². The existing
+Gaussian potential requires an explicit cutoff of `mu + 6*sigma`.
+Unknown IDs, self-pairs, duplicates and incompatible cutoffs raise errors.
+
+### Frame import and energy reporting (U9, U10)
+
+```python
+from openabc.utils.lammps import read_lammps_dump
+from openabc.forcefields.explicit_ion_analysis import ExplicitIonEnergy
+
+analysis = ExplicitIonEnergy(model.system, platform="CPU", properties={"Threads": "1"})
+print(analysis.pme_settings())
+for step, xyz, box in read_lammps_dump("frames.dump", atom_ids, bonds=bonds):
+    energy = analysis.evaluate(xyz, box)
+    print(step, energy["lj_hydration"], energy["full_electrostatics"], energy["nonbonded_total"])
+```
+
+Use the original text dump with periodic orthogonal boxes and unscaled
+`x y z` or `xu yu zu` columns in Å. Provide the entire system's LAMMPS
+`atom_ids` in OpenMM particle order. The reader validates IDs in every
+frame and returns float64 coordinates and box vectors in nm. Optional
+`bonds` are pairs of zero-based OpenMM indices for reconstructing whole
+solutes. Use topology bonds shorter than half a box along each axis.
+Reconstruction only affects imported frames.
+
+The [evaluator](openabc/forcefields/explicit_ion_analysis.py) copies the
+two nonbonded forces into a separate Context. Rebuild it after changing
+force parameters. It reports kJ/mol and exposes the diagnostic PME grid,
+Ewald splitting parameter, tolerance and cutoff via `pme_settings()`.
+
+| Quantity | Definition |
+|---|---|
+| `raw_short_range` | `lj + hydration + elec_corr` (default group 11) |
+| `pme` | Direct and reciprocal PME baseline (default group 12) |
+| `lj_hydration` | `raw_short_range - elec_corr` |
+| `full_electrostatics` | `pme + elec_corr` |
+| `nonbonded_total` | `lj_hydration + full_electrostatics` |
+
+These sums overlap. Count the correction once. For a broader LAMMPS vdW
+comparison, keep other contributions such as native contacts and DNA
+interactions in their original categories and remove only `elec_corr`
+from the raw vdW sum. The evaluator excludes those other forces.
+
 ## DNA cross-stacking
 
 Both ion models use `SMOG3SPN2Model.add_dna_cross_stackings()` (group 10).
@@ -143,16 +233,21 @@ still use the two-residue rule.
 
 ## Validation summary
 
-All ten [regression tests](tests/test_explicit_ion.py) passed locally on macOS
-with OpenMM 8.4 using the CPU and Reference platforms. Run them from the
+All 22 tests in the [model](tests/test_explicit_ion.py) and
+[reference tool](tests/test_explicit_ion_reference.py) suites passed locally
+on macOS with OpenMM 8.4 using CPU and Reference. Run them from the
 repository root in a Python environment with the OpenABC dependencies.
 
 ```sh
-python -m unittest discover -s tests -p test_explicit_ion.py -v -b
+python -m unittest discover -s tests -p 'test_explicit_ion*.py' -v -b
 ```
 
 | Check | What passed |
 |---|---|
+| PME options | Independent settings and input checks. At tolerance 1e-6, a neutral pair with 2.0 and 2.5 nm cutoffs agreed within 2e-5 kJ/mol and 2e-5 kJ/mol/nm on CPU and Reference |
+| Energy reporting | Reconstructed the original nonbonded energy, including reciprocal PME. System XML and forces stayed unchanged |
+| Frame import and PBC | Shuffled IDs, text precision, changing boxes, bonded reconstruction, charged exceptions and periodic DNA base-pair and cross-stacking energies and forces |
+| Native contacts | Mapping, exclusions, parameter conversions and finite-difference forces under compression, at equilibrium and around the cutoff |
 | PME configuration | Charge scaling for protein, DNA and ions, plus the default cutoff and Ewald tolerance |
 | Fixed dielectric cutoff | Energies and forces on either side of 1.2 nm and 0.5 nm for Na⁺–phosphate, Na⁺–Cl⁻, Mg²⁺–ASP and Na⁺–Na⁺ |
 | Cutoff boundary and PME | The fixed correction vanishes at the cutoff, the neighbor list covers all terms, and PME parameters stay unchanged |
@@ -180,7 +275,18 @@ PYTHONPATH=. python tests/test_dna_cross_stacking_mask.py -b \
   TestCrossStackingMask.test_explicit_exclusions_fit_gpu_and_cover_shared_particles
 ```
 
+An additional [native contact check](tests/check-explicit-ion/README.md#optional-native-contact-check)
+used the public 111-contact list and the saved frame. The native energy
+was −354.4397314623 kJ/mol. The largest force component difference from
+finite differences of the USER-SMOG expression was 5.33e-8 kJ/mol/nm.
+
 ### Validation limits
+
+The public list has 111 contacts with ε about 3.75 kJ/mol. It shares 104
+contacts with the 112 generated locally by the default shadow search.
+The December report used 112 contacts with ε of 2.5 kJ/mol in a different
+1,179-particle system. Its original list and 32 frames were unavailable
+for this check. Matching contact counts alone cannot establish identity.
 
 The fixed cutoff reproduces the range of the archived LAMMPS correction.
 The tests do not reproduce the legacy LAMMPS energy shift, establish
