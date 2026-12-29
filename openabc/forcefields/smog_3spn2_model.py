@@ -342,7 +342,10 @@ class SMOG3SPN2Model(CGModel, Mixin3SPN2ConfigParser):
     
     def add_dna_cross_stackings(self, cutoff=1.8, force_group=10):
         """
-        New method for adding DNA cross stacking potentials. This method should be faster. 
+        Add DNA cross-stacking potentials. Exclude complementary bases up to
+        three residues apart on the same strand. With consecutive residue
+        numbers and three beads per nucleotide, this matches the LAMMPS
+        exclusion for base atom tags differing by at most 10.
         
         The previous method is slow because each (B1, S1, B2) atom group acts as both donor and acceptor. 
         We accelerate by using (B1, S1, B2) atom group as either donor or acceptor. 
@@ -360,6 +363,10 @@ class SMOG3SPN2Model(CGModel, Mixin3SPN2ConfigParser):
         
         """
         print('Add DNA cross stackings.')
+        # lxc edit (U1): mask the full three-residue same-strand window.
+        # Keep <=2-residue explicit exclusions for shared-particle geometries
+        # within CUDA/OpenCL's four-exclusion limit per donor/acceptor.
+        max_delta_resSeq = 3
         cross_definition = self.cross_definition[self.cross_definition['DNA'] == self.dna_type].copy()
         cross_definition = cross_definition.set_index(['Base_d1', 'Base_a1', 'Base_a3'])
         atoms = self.atoms.copy()
@@ -382,6 +389,23 @@ class SMOG3SPN2Model(CGModel, Mixin3SPN2ConfigParser):
         dict_cross_stackings = {}
         for b in ['A', 'T', 'C', 'G']:
             force = functional_terms.dna_3spn2_cross_stacking_term(self.use_pbc, cutoff, force_group)
+            # lxc edit (U1): multiply this cross-stacking term by a 0/1 mask M.
+            # M=0 for the same strand and residue separation <=3; otherwise M=1.
+            # delta(0)=1 and step(0)=1, so the threshold 3+1 allows separation 4.
+            # Chain/residue IDs are fixed labels, not particle positions. Moving
+            # beads at residues 10 and 13 does not change their sequence separation.
+            # Thus dM/dx=0, U_new=M*U_old and F_new=M*F_old: an excluded pair
+            # contributes zero energy AND force; an allowed pair is unchanged.
+            # The GPU evaluates M without storing the extra +/-3 exclusions.
+            force.setEnergyFunction(
+                f'(1-delta(donor_chain-acceptor_chain)*'
+                f'(1-step(abs(donor_residue-acceptor_residue)-{max_delta_resSeq + 1})))*'
+                + force.getEnergyFunction())
+            # Names bind to the chain/residue values appended in addDonor/addAcceptor.
+            for name in ['donor_chain', 'donor_residue']:
+                force.addPerDonorParameter(name)
+            for name in ['acceptor_chain', 'acceptor_residue']:
+                force.addPerAcceptorParameter(name)
             dict_cross_stackings[b] = force
         donor_dict = {i: [] for i in ['A', 'T', 'C', 'G']}
         acceptor_dict = {i: [] for i in ['A', 'T', 'C', 'G']}
@@ -395,7 +419,7 @@ class SMOG3SPN2Model(CGModel, Mixin3SPN2ConfigParser):
                 force = dict_cross_stackings[a1n]
                 col = ['T0CS_2', 'rng_cs2', 'eps_cs2', 'alpha_cs2', 'Sigma_2']
                 p = cross_definition.loc[(_dna_WC_pair_dict[a1n], a1n, a3n), col].tolist()
-                force.addDonor(a1, a2, a3, p)
+                force.addDonor(a1, a2, a3, p + [int(i[0]), int(i[1])])
                 donor_dict[a1n].append(a1)
             k = (i[0], i[1] - 1, 'B')
             if k in bases.index:
@@ -403,7 +427,7 @@ class SMOG3SPN2Model(CGModel, Mixin3SPN2ConfigParser):
                 force = dict_cross_stackings[_dna_WC_pair_dict[a1n]]
                 col = ['t03', 'T0CS_1', 'rng_cs1', 'rng_bp', 'eps_cs1', 'alpha_cs1', 'Sigma_1']
                 p = cross_definition.loc[(_dna_WC_pair_dict[a1n], a1n, a3n), col].tolist()
-                force.addAcceptor(a1, a2, a3, p)
+                force.addAcceptor(a1, a2, a3, p + [int(i[0]), int(i[1])])
                 acceptor_dict[_dna_WC_pair_dict[a1n]].append(a1)
         # set exclusions
         for b in ['A', 'T', 'C', 'G']:
@@ -415,10 +439,13 @@ class SMOG3SPN2Model(CGModel, Mixin3SPN2ConfigParser):
             donors['donor_id'] = list(range(len(donors.index)))
             acceptors['acceptor_id'] = list(range(len(acceptors.index)))
             # use more efficient method instead of looping over all the donors and acceptors
-            max_delta_resSeq = 2
+            # lxc edit (U1): explicitly skip nearby shared-particle geometries
+            # before evaluating angles; multiplying an undefined angle by zero
+            # is unsafe. The +/-2 list needs at most four complementary neighbors
+            # per donor/acceptor, within the GPU limit; M handles +/-3 above.
             for i in donors.index:
                 donor_id = int(donors.loc[i, 'donor_id'])
-                for delta_resSeq in range(-max_delta_resSeq, max_delta_resSeq + 1):
+                for delta_resSeq in range(-2, 3):
                     j = (i[0], i[1] + delta_resSeq, 'B')
                     if j in acceptors.index:
                         acceptor_id = int(acceptors.loc[j, 'acceptor_id'])
@@ -431,7 +458,8 @@ class SMOG3SPN2Model(CGModel, Mixin3SPN2ConfigParser):
         Add DNA cross stacking potentials. 
         
         This is the old method, which is slower, because each (B1, S1, B2) atom group acts as both donors and acceptors. 
-        This method is still correct, so it can be used for verifications. 
+        This method retains the historical two-residue exclusion window.
+        Use add_dna_cross_stackings for the three-residue LAMMPS rule.
         
         Please ensure two neighboring chains in self.atoms do not share the same chainID, so that different chains can be distinguished properly. 
         
