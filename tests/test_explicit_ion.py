@@ -210,7 +210,7 @@ class ExplicitIonTests(unittest.TestCase):
             self.assertAlmostEqual(force, (energy(r - h) - energy(r + h)) / (2 * h), delta=1e-5)
 
     @staticmethod
-    def load_1apl_frame():
+    def load_1apl_frame(dtype=np.float32):
         lines = (LAMMPS / 'data.prot_dna_ions').read_text().splitlines()
         atoms = pd.read_csv(LAMMPS / 'data.prot_dna_ions', sep=r'\s+',
                             skiprows=lines.index('Atoms') + 1, nrows=215,
@@ -221,7 +221,7 @@ class ExplicitIonTests(unittest.TestCase):
         np.testing.assert_equal(xyz.shape, (1, 215, 3))
         np.testing.assert_allclose(lengths[0], 200)
         np.testing.assert_allclose(angles[0], 90)
-        positions = xyz[0] / 10  # DCD file coordinates are in Angstrom.
+        positions = xyz[0].astype(dtype) / 10  # DCD file coordinates are in Angstrom.
 
         # The second strand in the PDB differs from the LAMMPS system. Read
         # the latter's P/S/base order, including its two terminal base type sets.

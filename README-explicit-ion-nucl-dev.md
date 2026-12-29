@@ -168,7 +168,10 @@ model.append_mol(protein)
 Omit `native_atom_ids` for IDs 1 through N in CA order. Import replaces
 the shadow search and determines the native exclusions unless
 `exclude_native_pairs=False`. The parser applies no additional
-`bonded_energy_scale` to the imported contacts.
+`bonded_energy_scale` to the imported contacts. Calling
+`parse_mol(get_native_pairs=False)` on a reused SMOG parser clears its
+previous contact table before rebuilding exclusions. To keep the current
+contacts and only change exclusions, use `parse_exclusions()`.
 
 Use shifted USER-SMOG rows of the form `id1 id2 ca epsilon mu sigma a cutoff`
 in LAMMPS real units. The [importer](openabc/utils/lammps.py) converts
@@ -233,8 +236,9 @@ still use the two-residue rule.
 
 ## Validation summary
 
-All 22 tests in the [model](tests/test_explicit_ion.py) and
-[reference tool](tests/test_explicit_ion_reference.py) suites passed locally
+All 23 tests in the [model](tests/test_explicit_ion.py),
+[reference tool](tests/test_explicit_ion_reference.py) and
+[integration](tests/test_explicit_ion_integration.py) suites passed locally
 on macOS with OpenMM 8.4 using CPU and Reference. Run them from the
 repository root in a Python environment with the OpenABC dependencies.
 
@@ -279,6 +283,31 @@ An additional [native contact check](tests/check-explicit-ion/README.md#optional
 used the public 111-contact list and the saved frame. The native energy
 was −354.4397314623 kJ/mol. The largest force component difference from
 finite differences of the USER-SMOG expression was 5.33e-8 kJ/mol/nm.
+
+### Combined 1APL check
+
+The [combined check](tests/check-explicit-ion/README.md#combined-1apl-check)
+used the 215-particle snapshot, the public 111-contact list, a 1.2 nm
+dielectric cutoff, a 4.5 nm PME cutoff and a PME tolerance of 1e-6.
+The short-range force and PME had the same 989 exclusions. The default
+shadow contacts give 990 exclusions. These are separate model inputs.
+
+| Quantity | OpenMM Reference (kJ/mol) |
+|---|---:|
+| LJ and hydration | 11.160053 |
+| Dielectric correction, already included in full electrostatics | −3.606922 |
+| Full electrostatics | 28.529067 |
+| Nonbonded total, groups 11 and 12 | 39.689120 |
+| Total potential energy, groups 1–12 | −1412.584050 |
+
+The single-thread CPU total differed by 7.86e-6 kJ/mol. Across all 645
+Cartesian force components the largest CPU difference from Reference was
+4.34e-4 kJ/mol/nm. On Reference, central differences on one component
+each for protein, DNA and sodium agreed within 1e-5 kJ/mol/nm.
+
+Separately, using the default settings on this frame gave byte-identical
+System XML and identical Reference potential energy and forces compared
+with the version before these optional tools (commit `5c86930`).
 
 ### Validation limits
 

@@ -42,3 +42,25 @@ reads the source list in real units and evaluates the shifted
 It checks the energy within 1e-10 kJ/mol and every force component within
 1e-6 kJ/mol/nm using central differences with a 1e-6 nm displacement.
 The standard test suite uses small local examples and needs no download.
+
+## Combined 1APL check
+
+Use the same public 111-contact file as above to run the combined check.
+
+```sh
+PYTHONPATH=. python tests/test_explicit_ion_integration.py ca_pair_list.txt
+```
+
+The [integration test](../test_explicit_ion_integration.py) converts the saved
+DCD frame to nm in float64. It reverses the atom records and moves one CA by
+a box length in a temporary text dump, then checks that import restores
+the original positions. The test builds all 12 force groups with the
+imported contacts, a fixed dielectric cutoff and explicit PME settings.
+The DNA template comes from the LAMMPS data file. No X3DNA run is needed.
+
+On Reference, the test checks the group sums, the separate energy report
+and three force components by central differences. It compares the total
+energy and every force component with single-thread CPU results using
+absolute tolerances of 0.001 kJ/mol and 0.002 kJ/mol/nm, respectively.
+The default unittest run uses two synthetic contacts to exercise the same
+workflow offline. Its energy differs from the public-list result.
