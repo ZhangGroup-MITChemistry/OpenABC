@@ -325,7 +325,10 @@ class SMOG3SPN2Model(CGModel, Mixin3SPN2ConfigParser):
     
     def add_dna_cross_stackings(self, cutoff=1.8, force_group=10):
         """
-        New method for adding DNA cross stacking potentials. This method should be faster. 
+        Add DNA cross-stacking potentials. Exclude complementary bases up to
+        three residues apart on the same strand. With consecutive residue
+        numbers and three beads per nucleotide, this matches the LAMMPS
+        exclusion for base atom tags differing by at most 10.
         
         The previous method is slow because each (B1, S1, B2) atom group acts as both donor and acceptor. 
         We accelerate by using (B1, S1, B2) atom group as either donor or acceptor. 
@@ -438,7 +441,8 @@ class SMOG3SPN2Model(CGModel, Mixin3SPN2ConfigParser):
         Add DNA cross stacking potentials. 
         
         This is the old method, which is slower, because each (B1, S1, B2) atom group acts as both donors and acceptors. 
-        This method is still correct, so it can be used for verifications. 
+        This method retains the historical two-residue exclusion window.
+        Use add_dna_cross_stackings for the three-residue LAMMPS rule.
         
         Please ensure two neighboring chains in self.atoms do not share the same chainID, so that different chains can be distinguished properly. 
         

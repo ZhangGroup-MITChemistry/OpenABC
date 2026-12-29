@@ -19,7 +19,7 @@ except ImportError:
     import simtk.openmm as mm
     from simtk import unit
 
-from openabc.forcefields import SMOG3SPN2ExplicitIonModel
+from openabc.forcefields import SMOG3SPN2ExplicitIonModel, SMOG3SPN2Model
 from openabc.forcefields.parsers import DNA3SPN2Parser, SMOGParser
 from openabc.utils import parse_pdb, write_pdb
 
@@ -171,8 +171,7 @@ class ExplicitIonTests(unittest.TestCase):
             force = state.getForces()[1][0].value_in_unit(unit.kilojoule_per_mole / unit.nanometer)
             self.assertAlmostEqual(force, (energy(r - h) - energy(r + h)) / (2 * h), delta=1e-5)
 
-    def test_1apl_cpu_snapshot(self):
-        """Evaluate one saved frame without integration, X3DNA or a LAMMPS executable."""
+    def load_1apl_frame(self):
         lines = (LAMMPS / 'data.prot_dna_ions').read_text().splitlines()
         atoms = pd.read_csv(LAMMPS / 'data.prot_dna_ions', sep=r'\s+',
                             skiprows=lines.index('Atoms') + 1, nrows=215,
@@ -185,12 +184,6 @@ class ExplicitIonTests(unittest.TestCase):
         np.testing.assert_allclose(angles[0], 90)
         positions = xyz[0] / 10  # DCD file coordinates are in Angstrom.
 
-        model = SMOG3SPN2ExplicitIonModel()
-        with TemporaryDirectory() as tmp:
-            pdb = parse_pdb(str(FIXTURE / '1apl.pdb'))
-            protein = str(Path(tmp) / 'protein.pdb')
-            write_pdb(pdb.loc[pdb.chainID == 'C'].reset_index(drop=True), protein)
-            model.append_mol(SMOGParser.from_atomistic_pdb(protein, str(Path(tmp) / 'ca.pdb')))
         # The second strand in the PDB differs from the LAMMPS system. Read
         # the latter's P/S/base order, including its two terminal base type sets.
         dna = DNA3SPN2Parser()
@@ -199,6 +192,39 @@ class ExplicitIonTests(unittest.TestCase):
         bases = dna.atoms.name.where(dna.atoms.name.isin(list('ATGC')))
         dna.atoms['resname'] = 'D' + bases.bfill()
         dna.parse_mol(temp_from_x3dna=False)
+        return atoms, positions, dna
+
+    def test_1apl_cross_stacking(self):
+        """Both ion models must apply the same exclusion rule to the periodic DNA snapshot."""
+        _, positions, dna = self.load_1apl_frame()
+        results = []
+        for cls in (SMOG3SPN2Model, SMOG3SPN2ExplicitIonModel):
+            model = cls()
+            model.append_mol(dna)
+            model.create_system(top=None, box_a=20, box_b=20, box_c=20, remove_cmmotion=False)
+            model.add_dna_cross_stackings()
+            context = mm.Context(model.system, mm.VerletIntegrator(0.001),
+                                 mm.Platform.getPlatformByName('CPU'), {'Threads': '1'})
+            context.setPositions(positions[59:183])
+            state = context.getState(getEnergy=True, getForces=True, groups={10})
+            # OpenMM CPU with direct exclusions through three residues gives
+            # -77.71969 kJ/mol. The old two-residue rule gives -77.93060.
+            energy = state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
+            self.assertAlmostEqual(energy, -77.71969, delta=0.0001)
+            forces = state.getForces(asNumpy=True).value_in_unit(unit.kilojoule_per_mole / unit.nanometer)
+            self.assertTrue(np.isfinite(forces).all())
+            results.append(forces)
+        np.testing.assert_allclose(results[0], results[1], rtol=1e-12, atol=1e-9)
+
+    def test_1apl_cpu_snapshot(self):
+        """Evaluate one saved frame without integration, X3DNA or a LAMMPS executable."""
+        atoms, positions, dna = self.load_1apl_frame()
+        model = SMOG3SPN2ExplicitIonModel()
+        with TemporaryDirectory() as tmp:
+            pdb = parse_pdb(str(FIXTURE / '1apl.pdb'))
+            protein = str(Path(tmp) / 'protein.pdb')
+            write_pdb(pdb.loc[pdb.chainID == 'C'].reset_index(drop=True), protein)
+            model.append_mol(SMOGParser.from_atomistic_pdb(protein, str(Path(tmp) / 'ca.pdb')))
         model.append_mol(dna)
         model.append_ions('NA', 32, coord=positions[183:])
         model.create_system(top=None, box_a=20, box_b=20, box_c=20, remove_cmmotion=False)

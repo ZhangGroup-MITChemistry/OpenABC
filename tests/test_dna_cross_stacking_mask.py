@@ -1,4 +1,4 @@
-"""U1 regression: preserve LAMMPS energies/forces within GPU exclusion limits."""
+"""Compare masked cross-stacking with direct OpenMM exclusions from LAMMPS atom tags."""
 from collections import Counter
 import unittest
 

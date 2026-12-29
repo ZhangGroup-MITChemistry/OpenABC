@@ -106,9 +106,24 @@ Beyond that cutoff, only the PME contribution remains for electrostatics.
 The pair parameters $r_D$ and $\zeta$ correspond to $r_{m\epsilon}$ and
 $\sigma_\epsilon$ in Table 1 of [1].
 
+## DNA cross-stacking
+
+Both ion models use `SMOG3SPN2Model.add_dna_cross_stackings()` (group 10).
+The [LAMMPS implementation](https://github.com/ZhangGroup-MITChemistry/Explicit_Ion_Chromatin/blob/c38af2f2f090c66492af4340516f2c5b5eee9516/Code/example_lammps_src/pair_3spn2.cpp#L155-L248)
+excludes same-strand base pairs whose atom tags differ by at most 10 from
+cross-stacking. With consecutive residues and three beads per nucleotide,
+this excludes separations of up to three residues. Separations of four or
+more and interstrand pairs remain eligible.
+
+The U1 fix retains explicit exclusions through two residues and masks the
+third to keep each donor and acceptor within four explicit exclusions.
+This changes cross-stacking in both the implicit and explicit models.
+The separate base-pair force (group 9) and the legacy cross-stacking method
+still use the two-residue rule.
+
 ## Validation summary
 
-All six [regression tests](tests/test_explicit_ion.py) passed locally on macOS
+All seven [regression tests](tests/test_explicit_ion.py) passed locally on macOS
 with OpenMM 8.4 using the CPU and Reference platforms. Run them from the
 repository root in a Python environment with the OpenABC dependencies.
 
@@ -124,12 +139,23 @@ python -m unittest discover -s tests -p test_explicit_ion.py -v -b
 | Ion–protein pairs | Short-range energies and forces for Na⁺, Mg²⁺ and Cl⁻ paired with ARG and ASP |
 | Ion–DNA and ion–ion pairs | Short-range energies and forces for 3 ion–phosphate and 6 ion–ion combinations |
 | 1APL snapshot | 215 particle charges, 990 matching exclusions, the OpenMM short-range energy and the factor of 78 in PME energies and forces |
+| 1APL cross-stacking | Both models give −77.71969 kJ/mol for group 10 and identical forces within tolerance. The previous rule gave −77.93060 kJ/mol. |
 
 The 15 pair checks use coefficients from the [LAMMPS log](tests/check-explicit-ion/lammps-output/log.lammps.0)
 to evaluate energies independently and estimate forces by finite differences.
 The [1APL test](tests/check-explicit-ion/README.md) reads DNA types from the
 LAMMPS data file because the second strand differs from the PDB. It evaluates
 one saved frame without running MD.
+
+Two additional [CPU checks](tests/test_dna_cross_stacking_mask.py) passed.
+They compare the serialized mask with direct OpenMM exclusions using the
+LAMMPS atom-tag rule and check the per-donor and per-acceptor exclusion counts.
+
+```sh
+PYTHONPATH=. python tests/test_dna_cross_stacking_mask.py -b \
+  TestCrossStackingMask.test_cpu_energy_forces_and_serialization_match_explicit_lammps_rule \
+  TestCrossStackingMask.test_explicit_exclusions_fit_gpu_and_cover_shared_particles
+```
 
 ### Validation limits
 
