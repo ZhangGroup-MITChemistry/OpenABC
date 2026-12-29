@@ -95,6 +95,7 @@ $$
 The short-range correction uses the **original, unscaled charges** $q_i$ and
 $q_j$ in units of the elementary charge. It subtracts the contribution already
 included in PME. Here $k_e$ is the Coulomb constant in OpenMM units.
+The default pair-specific cutoff gives
 
 $$
 U_{\mathrm{corr}}(r) = k_e \frac{q_i q_j}{r}
@@ -105,6 +106,25 @@ $$
 Beyond that cutoff, only the PME contribution remains for electrostatics.
 The pair parameters $r_D$ and $\zeta$ correspond to $r_{m\epsilon}$ and
 $\sigma_\epsilon$ in Table 1 of [1].
+
+#### Fixed dielectric correction cutoff (U3)
+
+To use the 1APL LAMMPS `coul/diel 12.0` range, pass a fixed length when
+adding the nonbonded forces to the system. Call this method only once.
+
+```python
+from openmm import unit
+
+model.parse_all_exclusions()
+model.add_all_vdwl_elec(dielectric_cutoff=1.2 * unit.nanometer)
+```
+
+The argument accepts a positive, finite scalar length. Omitting it or passing
+`None` preserves the default cutoff for each pair, such as 2.45 nm for Na⁺–Cl⁻
+and 1.186 nm for phosphate–phosphate. A fixed length replaces that cutoff
+for every pair with a dielectric correction. The correction is unshifted
+below the specified distance and zero at and above it, so there can be a
+small energy discontinuity. LJ, hydration and PME retain their own cutoffs.
 
 ## DNA cross-stacking
 
@@ -123,7 +143,7 @@ still use the two-residue rule.
 
 ## Validation summary
 
-All seven [regression tests](tests/test_explicit_ion.py) passed locally on macOS
+All ten [regression tests](tests/test_explicit_ion.py) passed locally on macOS
 with OpenMM 8.4 using the CPU and Reference platforms. Run them from the
 repository root in a Python environment with the OpenABC dependencies.
 
@@ -134,6 +154,9 @@ python -m unittest discover -s tests -p test_explicit_ion.py -v -b
 | Check | What passed |
 |---|---|
 | PME configuration | Charge scaling for protein, DNA and ions, plus the default cutoff and Ewald tolerance |
+| Fixed dielectric cutoff | Energies and forces on either side of 1.2 nm and 0.5 nm for Na⁺–phosphate, Na⁺–Cl⁻, Mg²⁺–ASP and Na⁺–Na⁺ |
+| Cutoff boundary and PME | The fixed correction vanishes at the cutoff, the neighbor list covers all terms, and PME parameters stay unchanged |
+| Cutoff input validation | Rejects missing or incompatible units, nonscalar values, nonpositive lengths and nonfinite lengths |
 | LAMMPS coefficients | 20 hydration amplitudes and 6 charged protein–ion LJ cutoffs match the archived log |
 | Parameter regeneration | All 34 regenerated rows match the packaged CSV numerically, with the same atom labels and missing values |
 | Ion–protein pairs | Short-range energies and forces for Na⁺, Mg²⁺ and Cl⁻ paired with ARG and ASP |
@@ -159,10 +182,9 @@ PYTHONPATH=. python tests/test_dna_cross_stacking_mask.py -b \
 
 ### Validation limits
 
-These checks use OpenABC's pair-dependent dielectric correction
-cutoff. For Na⁺–Cl⁻ it is 2.45 nm, while the archived LAMMPS run used a fixed
-1.2 nm for `coul/diel`. The tests do not establish agreement of total energies
-and forces between engines or validate GPU execution.
+The fixed cutoff reproduces the range of the archived LAMMPS correction.
+The tests do not reproduce the legacy LAMMPS energy shift, establish
+agreement of total energies and forces between engines or validate GPU execution.
 
 ## Reference
 

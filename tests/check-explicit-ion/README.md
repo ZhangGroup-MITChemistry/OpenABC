@@ -14,8 +14,10 @@ also check PME charges and defaults, hydration amplitudes and LJ cutoffs.
 Pair tests cover Na⁺, Mg²⁺ and Cl⁻ with ARG, ASP, DNA phosphate and each other
 (15 combinations including like ions). They use coefficients from the LAMMPS
 log to calculate short-range energies and finite-difference forces. The tests
-use OpenABC's dielectric correction cutoff of `r_D + 10*zeta`. The archived
-LAMMPS run used a fixed 1.2 nm cutoff for that term.
+cover the default dielectric correction cutoff of `r_D + 10*zeta`.
+Additional checks use the [fixed cutoff option](../../README-explicit-ion-nucl-dev.md#fixed-dielectric-correction-cutoff-u3)
+at 1.2 nm (the archived LAMMPS range) and 0.5 nm to verify that LJ and
+hydration remain active beyond a shorter dielectric cutoff.
 
 The single-frame test uses the 215 particles in `lammps-output`. Particles
 1–59 are Cα beads from chain C of 1APL, 60–183 are DNA, and 184–215 are Na⁺.

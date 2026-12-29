@@ -31,7 +31,7 @@ LAMMPS = FIXTURE / 'lammps-output'
 PARAMETER_CSV = 'smog_3spn2_explicit_ion_parameters.csv'
 
 
-def make_system(atoms):
+def make_system(atoms, **force_options):
     model = SMOG3SPN2ExplicitIonModel()
     model.atoms = pd.DataFrame(atoms, columns=['name', 'resname'])
     model.exclusions = pd.DataFrame(columns=['a1', 'a2'])
@@ -40,7 +40,7 @@ def make_system(atoms):
     model.system.setDefaultPeriodicBoxVectors(*np.diag([6.0] * 3))
     for _ in atoms:
         model.system.addParticle(1.0)
-    model.add_all_vdwl_elec()
+    model.add_all_vdwl_elec(**force_options)
     return model.system
 
 
@@ -113,7 +113,42 @@ class ExplicitIonTests(unittest.TestCase):
                 with self.subTest(partner=partner, ion=ion):
                     self.check_pair(partner, ion)
 
-    def check_pair(self, partner, ion):
+    def test_fixed_dielectric_cutoff(self):
+        # The LAMMPS coul/diel cutoff is 12 Angstrom. Include a shorter
+        # cutoff to verify that the LJ and hydration tails are independent.
+        for partner, ion in [('P', 'NA'), ('NA', 'CL'), ('ASP', 'MG'), ('NA', 'NA')]:
+            for cutoff in (12 * unit.angstrom, 0.5 * unit.nanometer):
+                with self.subTest(partner=partner, ion=ion, cutoff=cutoff):
+                    self.check_pair(partner, ion, cutoff)
+
+    def test_dielectric_cutoff_boundary_and_pme(self):
+        atoms = [('NA', 'NA'), ('CL', 'CL')]
+        default_system = make_system(atoms)
+        default_sr, default_pme = default_system.getForces()
+        system = make_system(atoms, dielectric_cutoff=1.2 * unit.nanometer)
+        sr, pme = system.getForces()
+        self.assertEqual(mm.XmlSerializer.serialize(pme), mm.XmlSerializer.serialize(default_pme))
+        self.assertAlmostEqual(default_sr.getCutoffDistance().value_in_unit(unit.nanometer), 2.45)
+        # The protein LJ cutoff still sets a lower bound for the neighbor list.
+        self.assertAlmostEqual(sr.getCutoffDistance().value_in_unit(unit.nanometer), 1.25)
+        longer = make_system(atoms, dielectric_cutoff=2.6 * unit.nanometer)
+        self.assertAlmostEqual(longer.getForce(0).getCutoffDistance().value_in_unit(unit.nanometer), 2.6)
+        context = mm.Context(system, mm.VerletIntegrator(0.001), mm.Platform.getPlatformByName('Reference'))
+        # At 1.2 nm the shifted LJ/hydration energies are zero. Only the
+        # dielectric term would give a nonzero energy if the endpoint were included.
+        context.setPositions([[0, 0, 0], [1.2, 0, 0]])
+        state = context.getState(getEnergy=True, groups={11})
+        self.assertAlmostEqual(state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole), 0, places=12)
+
+    def test_invalid_dielectric_cutoff(self):
+        for cutoff in (1.2, 1 * unit.picosecond, [1, 2] * unit.nanometer):
+            with self.subTest(cutoff=cutoff), self.assertRaises(TypeError):
+                make_system([('NA', 'NA')], dielectric_cutoff=cutoff)
+        for value in (0, -1, math.inf, math.nan):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                make_system([('NA', 'NA')], dielectric_cutoff=value * unit.nanometer)
+
+    def check_pair(self, partner, ion, dielectric_cutoff=None):
         # Read independent coefficients in LAMMPS real units, including pairs
         # with zero, one or two Gaussian terms. The log lists smaller types first.
         types = {'P': 1, 'ARG': 16, 'ASP': 18, 'NA': 35, 'MG': 36, 'CL': 37}
@@ -137,6 +172,8 @@ class ExplicitIonTests(unittest.TestCase):
         epsilon, sigma = lj_params[0] * 4.184, lj_params[1] / 10
         cutoff = lj_params[2] / 10 if len(lj_params) == 3 else 1.2
         r_d, zeta = dielectric_params
+        correction_cutoff = (r_d + 10 * zeta if dielectric_cutoff is None
+                             else dielectric_cutoff.value_in_unit(unit.nanometer))
         atom = {'P': ('P', 'DA'), 'ARG': ('CA', 'ARG'), 'ASP': ('CA', 'ASP')}.get(
             partner, (partner, partner))
 
@@ -151,16 +188,17 @@ class ExplicitIonTests(unittest.TestCase):
                     gamma = height * 4.184 / (width * math.sqrt(2 * math.pi))
                     value += gamma * (math.exp(-0.5 * ((10 * r - center) / width)**2)
                                       - math.exp(-0.5 * ((12 - center) / width)**2))
-            # OpenABC uses a pair-dependent cutoff for the PME correction.
-            if r < r_d + 10 * zeta:
+            if r < correction_cutoff:
                 dielectric = 41.6 + 36.4 * math.tanh((r - r_d) / zeta)
                 value += product * 138.935457644 * (1 / dielectric - 1 / 78) / r
             return value
 
-        system = make_system([(ion, ion), atom])
+        system = make_system([(ion, ion), atom], dielectric_cutoff=dielectric_cutoff)
         context = mm.Context(system, mm.VerletIntegrator(0.001), mm.Platform.getPlatformByName('Reference'))
         # Include a contact distance even for pairs with no hydration peaks.
         distances = [sigma, cutoff - 0.025, cutoff + 0.025]
+        if dielectric_cutoff is not None:
+            distances.extend([correction_cutoff - 0.001, correction_cutoff + 0.001])
         distances.extend((center - width / 2) / 10 for _, center, width in peaks)
         for r in distances:
             context.setPositions([[0, 0, 0], [r, 0, 0]])

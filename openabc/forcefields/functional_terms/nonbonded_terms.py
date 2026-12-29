@@ -703,15 +703,30 @@ def dh_elec_term_map(mol, salt_conc=150.0 * unit.millimolar, temperature=300.0 *
     return elec
 
 
-def all_smog_MJ_3spn2_explicit_ion_vdwl_hydr_elec_term(mol, force_group_sr=12, force_group_PME=13):
+def all_smog_MJ_3spn2_explicit_ion_vdwl_hydr_elec_term(
+        mol, force_group_sr=12, force_group_PME=13, dielectric_cutoff=None):
     """
     Define all the SMOG-MJ, 3SPN2, and explicit ion vdwl, hydration, and electrostatic interactions.
 
-    For the electrostatic interaction, due to explicit ions, we use Coulombic potential with PME and short-range correction.
+    dielectric_cutoff sets a common OpenMM length for the short-range
+    correction only. None preserves each pair's r_D + 10*zeta cutoff.
 
     """
+    if dielectric_cutoff is None:
+        correction_gate = 'step(cutoff_elec_corr-r)'
+    else:
+        if not unit.is_quantity(dielectric_cutoff) or not dielectric_cutoff.unit.is_compatible(unit.nanometer):
+            raise TypeError('dielectric_cutoff must be a length quantity, e.g. 1.2 * unit.nanometer')
+        cutoff_nm = dielectric_cutoff.value_in_unit(unit.nanometer)
+        if not np.isscalar(cutoff_nm):
+            raise TypeError('dielectric_cutoff must be a scalar length')
+        if not math.isfinite(cutoff_nm) or cutoff_nm <= 0:
+            raise ValueError('dielectric_cutoff must be finite and positive')
+        # LAMMPS coul/diel uses r < cutoff. OpenMM step(0) is 1.
+        correction_gate = '(1-step(r-cutoff_elec_corr))'
+
     # set vdwl, hydration, and short range elec correction for normal pairs with CustomNonbondedForce
-    hydr_vdwl_elec_corr = mm.CustomNonbondedForce('''energy;
+    hydr_vdwl_elec_corr = mm.CustomNonbondedForce(f'''energy;
                           energy=hydr1+hydr2+vdwl+elec_corr;
                           hydr1=gamma1*(exp(-(r-mu1)^2/(2*eta1^2))-offset_hydr1)*step(cutoff_hydr1-r);
                           offset_hydr1=exp(-(cutoff_hydr1-mu1)^2/(2*eta1^2));
@@ -730,7 +745,7 @@ def all_smog_MJ_3spn2_explicit_ion_vdwl_hydr_elec_term(mol, force_group_sr=12, f
                           epsilon=epsilon_map(atom_type1, atom_type2);
                           sigma=sigma_map(atom_type1, atom_type2);
                           cutoff_vdwl=cutoff_vdwl_map(atom_type1, atom_type2);
-                          elec_corr=alpha*step(cutoff_elec_corr-r)*(1/dielectric-1/78.0)/r;
+                          elec_corr=alpha*{correction_gate}*(1/dielectric-1/78.0)/r;
                           dielectric=(41.6+36.4*tanh((r-r_D)/zeta))*switch_elec_corr+78.0*(1-switch_elec_corr);
                           alpha=alpha_map(atom_type1, atom_type2);
                           r_D=r_D_map(atom_type1, atom_type2);
@@ -876,7 +891,8 @@ def all_smog_MJ_3spn2_explicit_ion_vdwl_hydr_elec_term(mol, force_group_sr=12, f
             zeta_map[j, i] = zeta_map[i, j]
             switch_elec_corr_map[i, j] = 1.0
             switch_elec_corr_map[j, i] = switch_elec_corr_map[i, j]
-            cutoff_elec_corr_map[i, j] = r_D_map[i, j] + 10 * zeta_map[i, j]
+            cutoff_elec_corr_map[i, j] = (r_D_map[i, j] + 10 * zeta_map[i, j]
+                                          if dielectric_cutoff is None else cutoff_nm)
             cutoff_elec_corr_map[j, i] = cutoff_elec_corr_map[i, j]
 
     # get global cutoff

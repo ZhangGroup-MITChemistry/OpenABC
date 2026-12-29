@@ -55,9 +55,9 @@ class SMOG3SPN2ExplicitIonModel(SMOG3SPN2Model):
         self.atoms = pd.concat([self.atoms, df_ions], ignore_index=True)
         return self.atoms
 
-    def add_all_vdwl_elec(self, force_group_sr=11, force_group_PME=12):
+    def add_all_vdwl_elec(self, force_group_sr=11, force_group_PME=12, dielectric_cutoff=None):
         """
-        Add all the nonbonded Van der Waals interactions.
+        Add LJ, hydration, the short-range dielectric correction and PME.
 
         CG atom type 0-19 for amino acids. CG atom type 20-25 for DNA atoms. CG atom type 26-28 for Na, Mg, and Cl.
 
@@ -69,9 +69,16 @@ class SMOG3SPN2ExplicitIonModel(SMOG3SPN2Model):
         force_group_PME : int
             Force group for the long-ranged PME part.
 
+        dielectric_cutoff : OpenMM length quantity or None
+            Apply the unshifted dielectric correction below this distance for
+            every active pair. Use 1.2 * unit.nanometer for the 1APL LAMMPS
+            cutoff. None retains the pair-specific r_D + 10*zeta convention.
+            The LJ, hydration and PME cutoffs are independent.
+
         """
         print('Add all the nonbonded interactions, including vdwl, hydration, and electrostatic.')
-        force1, force2 = functional_terms.all_smog_MJ_3spn2_explicit_ion_vdwl_hydr_elec_term(self, force_group_sr, force_group_PME)
+        force1, force2 = functional_terms.all_smog_MJ_3spn2_explicit_ion_vdwl_hydr_elec_term(
+            self, force_group_sr, force_group_PME, dielectric_cutoff=dielectric_cutoff)
         self.system.addForce(force1)
         self.system.addForce(force2)
 
