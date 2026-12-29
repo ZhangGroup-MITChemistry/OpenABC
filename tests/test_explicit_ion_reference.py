@@ -4,6 +4,7 @@ import unittest
 
 import numpy as np
 
+from openabc.forcefields.explicit_ion_analysis import ExplicitIonEnergy
 from test_explicit_ion import make_system, mm, unit
 
 
@@ -56,3 +57,43 @@ class TestPME(unittest.TestCase):
             del context
         for a, b in zip(*results):
             np.testing.assert_allclose(a, b, atol=2e-5, rtol=0)
+
+
+class TestEnergyReporting(unittest.TestCase):
+    def test_components_and_unchanged_system(self):
+        system = make_system(IONS, force_group_sr=3, force_group_PME=6,
+                             dielectric_cutoff=0.5 * NM, pme_cutoff=2 * NM)
+        system.getForce(1).setReciprocalSpaceForceGroup(7)
+        xml = mm.XmlSerializer.serialize(system)
+        context = mm.Context(system, mm.VerletIntegrator(0.001),
+                             mm.Platform.getPlatformByName('Reference'))
+        xyz = [[0, 0, 0], [0.39, 0, 0]]
+        before = evaluate(context, xyz)
+        analysis = ExplicitIonEnergy(system)
+        parts = analysis.evaluate(xyz)
+        self.assertAlmostEqual(parts['pme'], evaluate(context, xyz, {6, 7})[0])
+        self.assertAlmostEqual(parts['elec_corr'], -138.935457644 * (1/41.6 - 1/78) / 0.39)
+        lj = lambda r: 4 * 0.35091208 * ((0.31352 / r)**12 - (0.31352 / r)**6)
+        self.assertAlmostEqual(parts['lj'], lj(0.39) - lj(1.2))
+        self.assertGreater(parts['hydration'], 0)
+        self.assertAlmostEqual(parts['lj_hydration'] + parts['elec_corr'],
+                               evaluate(context, xyz, {3})[0])
+        self.assertAlmostEqual(parts['nonbonded_total'], before[0])
+        # Reuse the evaluator across frames and restore the default box.
+        far = analysis.evaluate([[0, 0, 0], [0.6, 0, 0]], np.diag([7.0] * 3))
+        self.assertEqual(far['elec_corr'], 0)
+        self.assertEqual(far['full_electrostatics'], far['pme'])
+        self.assertAlmostEqual(analysis.evaluate(xyz)['nonbonded_total'], before[0])
+        self.assertEqual(mm.XmlSerializer.serialize(system), xml)
+        for a, b in zip(before, evaluate(context, xyz)):
+            np.testing.assert_allclose(a, b, atol=1e-12, rtol=0)
+
+    def test_missing_or_ambiguous_forces(self):
+        with self.assertRaises(ValueError):
+            ExplicitIonEnergy(mm.System())
+        system = make_system(IONS)
+        extra = mm.NonbondedForce()
+        extra.setNonbondedMethod(mm.NonbondedForce.PME)
+        system.addForce(extra)
+        with self.assertRaises(ValueError):
+            ExplicitIonEnergy(system)

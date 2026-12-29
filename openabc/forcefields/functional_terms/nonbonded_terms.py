@@ -704,6 +704,10 @@ def dh_elec_term_map(mol, salt_conc=150.0 * unit.millimolar, temperature=300.0 *
     return elec
 
 
+# The diagnostic evaluator selects individual terms from this same expression.
+_ION_SR_SUM = 'hydr1+hydr2+vdwl+elec_corr'
+
+
 def _positive_length_nm(value, name):
     if not unit.is_quantity(value) or not value.unit.is_compatible(unit.nanometer):
         raise TypeError(f'{name} must be a length quantity, e.g. 1.2 * unit.nanometer')
@@ -744,7 +748,7 @@ def all_smog_MJ_3spn2_explicit_ion_vdwl_hydr_elec_term(
 
     # set vdwl, hydration, and short range elec correction for normal pairs with CustomNonbondedForce
     hydr_vdwl_elec_corr = mm.CustomNonbondedForce(f'''energy;
-                          energy=hydr1+hydr2+vdwl+elec_corr;
+                          energy={_ION_SR_SUM};
                           hydr1=gamma1*(exp(-(r-mu1)^2/(2*eta1^2))-offset_hydr1)*step(cutoff_hydr1-r);
                           offset_hydr1=exp(-(cutoff_hydr1-mu1)^2/(2*eta1^2));
                           hydr2=gamma2*(exp(-(r-mu2)^2/(2*eta2^2))-offset_hydr2)*step(cutoff_hydr2-r);
