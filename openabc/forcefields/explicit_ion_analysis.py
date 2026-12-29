@@ -48,6 +48,14 @@ class ExplicitIonEnergy:
         self._context = mm.Context(diagnostic, mm.VerletIntegrator(0.001),
                                    mm.Platform.getPlatformByName(platform), properties or {})
 
+    def pme_settings(self):
+        """Return the PME settings used by the diagnostic Context."""
+        force = self._context.getSystem().getForce(len(self._terms))
+        alpha, nx, ny, nz = force.getPMEParametersInContext(self._context)
+        return dict(cutoff_nm=force.getCutoffDistance().value_in_unit(unit.nanometer),
+                    ewald_tolerance=force.getEwaldErrorTolerance(),
+                    alpha_per_nm=alpha, grid=(nx, ny, nz))
+
     def evaluate(self, positions, box_vectors=None):
         """Return component energies and overlapping sums in kJ/mol.
 
@@ -61,6 +69,7 @@ class ExplicitIonEnergy:
             state = self._context.getState(getEnergy=True, groups={group})
             values[name] = state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
         values['lj_hydration'] = values['lj'] + values['hydration']
+        values['raw_short_range'] = values['lj_hydration'] + values['elec_corr']
         values['full_electrostatics'] = values['pme'] + values['elec_corr']
         values['nonbonded_total'] = values['lj_hydration'] + values['full_electrostatics']
         return values

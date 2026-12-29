@@ -52,19 +52,21 @@ class TestPME(unittest.TestCase):
 
     def test_pme_cutoff_convergence(self):
         results = []
-        for cutoff in (2.0, 2.5):
+        for name, cutoff in [('Reference', 2.0), ('Reference', 2.5), ('CPU', 2.0), ('CPU', 2.5)]:
             system = make_system(IONS, pme_cutoff=cutoff * NM, pme_ewald_tolerance=1e-6,
                                  dielectric_cutoff=1.2 * NM)
             context = mm.Context(system, mm.VerletIntegrator(0.001),
-                                 mm.Platform.getPlatformByName('Reference'))
+                                 mm.Platform.getPlatformByName(name),
+                                 {'Threads': '1'} if name == 'CPU' else {})
             pme = system.getForce(1)
             self.assertEqual(pme.getEwaldErrorTolerance(), 1e-6)
             self.assertEqual(pme.getCutoffDistance(), cutoff * NM)
             self.assertTrue(all(n > 0 for n in pme.getPMEParametersInContext(context)[1:]))
             results.append(evaluate(context, [[0, 0, 0], [0.43, 0.11, 0.28]], {12}))
             del context
-        for a, b in zip(*results):
-            np.testing.assert_allclose(a, b, atol=2e-5, rtol=0)
+        for result in results[1:]:
+            for a, b in zip(results[0], result):
+                np.testing.assert_allclose(a, b, atol=2e-5, rtol=0)
 
 
 class TestEnergyReporting(unittest.TestCase):
@@ -78,14 +80,22 @@ class TestEnergyReporting(unittest.TestCase):
         xyz = [[0, 0, 0], [0.39, 0, 0]]
         before = evaluate(context, xyz)
         analysis = ExplicitIonEnergy(system)
+        settings = analysis.pme_settings()
+        self.assertEqual(settings['cutoff_nm'], 2.0)
+        self.assertEqual(settings['ewald_tolerance'], system.getForce(1).getEwaldErrorTolerance())
+        self.assertGreater(settings['alpha_per_nm'], 0)
+        self.assertTrue(all(n > 0 for n in settings['grid']))
         parts = analysis.evaluate(xyz)
         self.assertAlmostEqual(parts['pme'], evaluate(context, xyz, {6, 7})[0])
         self.assertAlmostEqual(parts['elec_corr'], -138.935457644 * (1/41.6 - 1/78) / 0.39)
-        lj = lambda r: 4 * 0.35091208 * ((0.31352 / r)**12 - (0.31352 / r)**6)
+
+        def lj(r):
+            return 4 * 0.35091208 * ((0.31352 / r)**12 - (0.31352 / r)**6)
+
         self.assertAlmostEqual(parts['lj'], lj(0.39) - lj(1.2))
         self.assertGreater(parts['hydration'], 0)
-        self.assertAlmostEqual(parts['lj_hydration'] + parts['elec_corr'],
-                               evaluate(context, xyz, {3})[0])
+        self.assertAlmostEqual(parts['raw_short_range'], evaluate(context, xyz, {3})[0])
+        self.assertAlmostEqual(parts['lj_hydration'], parts['raw_short_range'] - parts['elec_corr'])
         self.assertAlmostEqual(parts['nonbonded_total'], before[0])
         # Reuse the evaluator across frames and restore the default box.
         far = analysis.evaluate([[0, 0, 0], [0.6, 0, 0]], np.diag([7.0] * 3))
@@ -176,7 +186,7 @@ ITEM: ATOMS type z id x y
                 np.testing.assert_allclose(a, b, atol=1e-9, rtol=0)
 
     def test_1apl_dna_periodic_geometry(self):
-        _, positions, dna = test_explicit_ion.ExplicitIonTests().load_1apl_frame()
+        _, positions, dna = test_explicit_ion.ExplicitIonTests.load_1apl_frame()
         model = SMOG3SPN2ExplicitIonModel()
         model.append_mol(dna)
         model.create_system(top=None, box_a=20, box_b=20, box_c=20, remove_cmmotion=False)
