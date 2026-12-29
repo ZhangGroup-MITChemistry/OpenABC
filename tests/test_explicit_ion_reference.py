@@ -1,10 +1,15 @@
 """Small, local reference comparisons for the optional explicit-ion tools."""
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 import numpy as np
 
 from openabc.forcefields.explicit_ion_analysis import ExplicitIonEnergy
+from openabc.forcefields import SMOG3SPN2ExplicitIonModel
+from openabc.utils.lammps import read_lammps_dump
+import test_explicit_ion
 from test_explicit_ion import make_system, mm, unit
 
 
@@ -97,3 +102,91 @@ class TestEnergyReporting(unittest.TestCase):
         system.addForce(extra)
         with self.assertRaises(ValueError):
             ExplicitIonEnergy(system)
+
+
+class TestReferenceFrames(unittest.TestCase):
+    frame = """ITEM: TIMESTEP
+12
+ITEM: NUMBER OF ATOMS
+3
+ITEM: BOX BOUNDS pp pp pp
+-30 30
+0 70
+0 80
+ITEM: ATOMS type z id x y
+1 12 42 -27.123456789123 5
+2 14 99 2 7
+1 12 10 29 5
+"""
+
+    def read(self, text, ids=(10, 42, 99), bonds=()):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'frames.dump'
+            path.write_text(text)
+            return list(read_lammps_dump(path, ids, bonds))
+
+    def test_order_precision_and_whole_solutes(self):
+        second = (self.frame.replace('0 70', '0 90').replace('z id x y', 'zu id xu yu')
+                  .replace('12\nITEM', '13\nITEM').replace('-27.123456789123', '32.876543210877'))
+        raw = self.read(self.frame)[0][1]
+        self.assertEqual(raw.dtype, np.float64)
+        self.assertEqual(raw[1, 0], -27.123456789123 / 10)
+        first, last = self.read(self.frame + second, bonds=[(1, 0)])
+        self.assertEqual((first[0], last[0]), (12, 13))
+        np.testing.assert_array_equal(first[2], np.diag([6, 7, 8]))
+        np.testing.assert_array_equal(last[2], np.diag([6, 9, 8]))
+        raw[1, 0] += 6
+        for _, xyz, _ in (first, last):
+            np.testing.assert_allclose(xyz, raw, atol=1e-14, rtol=0)
+
+    def test_invalid_frames(self):
+        for ids in [(10, 42, 42), (0, 42, 99), (10, 42), (10, 42, 98)]:
+            with self.assertRaises(ValueError):
+                self.read(self.frame, ids)
+        for field, bad in [('99', '42'), ('29', 'nan'), ('x ', 'xs '), ('pp pp pp', 'xy xz yz pp pp pp'),
+                           ('0 70', '0 0'), ('29 5', '')]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.read(self.frame.replace(field, bad))
+        with self.assertRaises(ValueError):
+            self.read(self.frame, bonds=[(0, 3)])
+        with self.assertRaisesRegex(ValueError, 'cycle'):
+            self.read(self.frame, bonds=[(0, 1), (1, 2), (2, 0)])
+
+    def test_charged_exception_and_periodic_bond(self):
+        system = make_system([('CA', 'ARG'), ('CA', 'ASP')] + IONS)
+        sr, pme = system.getForces()
+        sr.addExclusion(0, 1)
+        pme.addException(0, 1, 0, 0, 0)
+        bond = mm.HarmonicBondForce()
+        bond.addBond(0, 1, 0.38, 100)
+        bond.setUsesPeriodicBoundaryConditions(True)
+        system.addForce(bond)
+        context = mm.Context(system, mm.VerletIntegrator(0.001),
+                             mm.Platform.getPlatformByName('Reference'))
+        xyz = np.array([[0.1, 0, 0], [0.5, 0, 0], [0.2, 0.5, 0], [0.8, 0.5, 0]])
+        translated = xyz.copy()
+        translated[:2] += [6, -6, 0]
+        for group in (0, 11, 12):
+            before = evaluate(context, xyz, {group})
+            after = evaluate(context, translated, {group})
+            for a, b in zip(before, after):
+                np.testing.assert_allclose(a, b, atol=1e-9, rtol=0)
+
+    def test_1apl_dna_periodic_geometry(self):
+        _, positions, dna = test_explicit_ion.ExplicitIonTests().load_1apl_frame()
+        model = SMOG3SPN2ExplicitIonModel()
+        model.append_mol(dna)
+        model.create_system(top=None, box_a=20, box_b=20, box_c=20, remove_cmmotion=False)
+        model.add_dna_base_pairs()
+        model.add_dna_cross_stackings()
+        context = mm.Context(model.system, mm.VerletIntegrator(0.001),
+                             mm.Platform.getPlatformByName('Reference'))
+        xyz = positions[59:183].astype(np.float64)
+        translated = xyz.copy()
+        translated[:62] += [20, 0, -20]
+        for group in (9, 10):
+            before = evaluate(context, xyz, {group})
+            after = evaluate(context, translated, {group})
+            self.assertGreater(abs(before[0]), 1)
+            for a, b in zip(before, after):
+                np.testing.assert_allclose(a, b, atol=1e-8, rtol=0)
