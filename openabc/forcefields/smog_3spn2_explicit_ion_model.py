@@ -55,7 +55,8 @@ class SMOG3SPN2ExplicitIonModel(SMOG3SPN2Model):
         self.atoms = pd.concat([self.atoms, df_ions], ignore_index=True)
         return self.atoms
 
-    def add_all_vdwl_elec(self, force_group_sr=11, force_group_PME=12, dielectric_cutoff=None):
+    def add_all_vdwl_elec(self, force_group_sr=11, force_group_PME=12, dielectric_cutoff=None,
+                          pme_ewald_tolerance=None, pme_cutoff=None):
         """
         Add LJ, hydration, the short-range dielectric correction and PME.
 
@@ -75,10 +76,18 @@ class SMOG3SPN2ExplicitIonModel(SMOG3SPN2Model):
             cutoff. None retains the pair-specific r_D + 10*zeta convention.
             The LJ, hydration and PME cutoffs are independent.
 
+        pme_ewald_tolerance : float or None
+            Optional OpenMM PME error tolerance in (0, 0.5).
+
+        pme_cutoff : OpenMM length quantity or None
+            Optional real-space PME cutoff, at most half the smallest box
+            dimension. Omitted PME settings retain OpenMM defaults.
+
         """
         print('Add all the nonbonded interactions, including vdwl, hydration, and electrostatic.')
         force1, force2 = functional_terms.all_smog_MJ_3spn2_explicit_ion_vdwl_hydr_elec_term(
-            self, force_group_sr, force_group_PME, dielectric_cutoff=dielectric_cutoff)
+            self, force_group_sr, force_group_PME, dielectric_cutoff=dielectric_cutoff,
+            pme_ewald_tolerance=pme_ewald_tolerance, pme_cutoff=pme_cutoff)
         self.system.addForce(force1)
         self.system.addForce(force2)
 

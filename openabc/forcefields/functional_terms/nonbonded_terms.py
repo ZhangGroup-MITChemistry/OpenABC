@@ -8,6 +8,7 @@ except ImportError:
     import simtk.unit as unit
 from openabc.lib import NA, kB, EC, VEP, _amino_acids, _dna_nucleotides, _kcal_to_kj
 import math
+from numbers import Real
 import sys
 import os
 
@@ -703,25 +704,41 @@ def dh_elec_term_map(mol, salt_conc=150.0 * unit.millimolar, temperature=300.0 *
     return elec
 
 
+def _positive_length_nm(value, name):
+    if not unit.is_quantity(value) or not value.unit.is_compatible(unit.nanometer):
+        raise TypeError(f'{name} must be a length quantity, e.g. 1.2 * unit.nanometer')
+    length = value.value_in_unit(unit.nanometer)
+    if isinstance(length, bool) or not isinstance(length, Real):
+        raise TypeError(f'{name} must be a scalar length')
+    if not math.isfinite(length) or length <= 0:
+        raise ValueError(f'{name} must be finite and positive')
+    return float(length)
+
+
 def all_smog_MJ_3spn2_explicit_ion_vdwl_hydr_elec_term(
-        mol, force_group_sr=12, force_group_PME=13, dielectric_cutoff=None):
+        mol, force_group_sr=12, force_group_PME=13, dielectric_cutoff=None,
+        pme_ewald_tolerance=None, pme_cutoff=None):
     """
-    Define all the SMOG-MJ, 3SPN2, and explicit ion vdwl, hydration, and electrostatic interactions.
+    Define SMOG-MJ, 3SPN2 and explicit ion nonbonded interactions.
 
-    dielectric_cutoff sets a common OpenMM length for the short-range
-    correction only. None preserves each pair's r_D + 10*zeta cutoff.
-
+    dielectric_cutoff sets the short-range correction distance only.
+    None retains pair-specific r_D + 10*zeta and OpenMM's PME defaults.
     """
+    if pme_ewald_tolerance is not None:
+        if isinstance(pme_ewald_tolerance, bool) or not isinstance(pme_ewald_tolerance, Real):
+            raise TypeError('pme_ewald_tolerance must be a real number')
+        if not 0 < pme_ewald_tolerance < 0.5:
+            raise ValueError('pme_ewald_tolerance must be between 0 and 0.5 (exclusive)')
+    if pme_cutoff is not None:
+        pme_nm = _positive_length_nm(pme_cutoff, 'pme_cutoff')
+        if getattr(mol, 'system', None) is not None:
+            box = mol.system.getDefaultPeriodicBoxVectors()
+            if 2 * pme_nm > min(v[i].value_in_unit(unit.nanometer) for i, v in enumerate(box)):
+                raise ValueError('pme_cutoff exceeds half the shortest default box dimension')
     if dielectric_cutoff is None:
         correction_gate = 'step(cutoff_elec_corr-r)'
     else:
-        if not unit.is_quantity(dielectric_cutoff) or not dielectric_cutoff.unit.is_compatible(unit.nanometer):
-            raise TypeError('dielectric_cutoff must be a length quantity, e.g. 1.2 * unit.nanometer')
-        cutoff_nm = dielectric_cutoff.value_in_unit(unit.nanometer)
-        if not np.isscalar(cutoff_nm):
-            raise TypeError('dielectric_cutoff must be a scalar length')
-        if not math.isfinite(cutoff_nm) or cutoff_nm <= 0:
-            raise ValueError('dielectric_cutoff must be finite and positive')
+        cutoff_nm = _positive_length_nm(dielectric_cutoff, 'dielectric_cutoff')
         # LAMMPS coul/diel uses r < cutoff. OpenMM step(0) is 1.
         correction_gate = '(1-step(r-cutoff_elec_corr))'
 
@@ -1010,6 +1027,10 @@ def all_smog_MJ_3spn2_explicit_ion_vdwl_hydr_elec_term(
 
     # set nonbonded method and force group
     elec_PME.setNonbondedMethod(elec_PME.PME)
+    if pme_ewald_tolerance is not None:
+        elec_PME.setEwaldErrorTolerance(float(pme_ewald_tolerance))
+    if pme_cutoff is not None:
+        elec_PME.setCutoffDistance(pme_nm * unit.nanometer)
     elec_PME.setForceGroup(force_group_PME)
 
     return hydr_vdwl_elec_corr, elec_PME
