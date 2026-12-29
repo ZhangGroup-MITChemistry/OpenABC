@@ -10,6 +10,9 @@ For a periodic system, call `model.parse_all_exclusions()` before
 with the same excluded pairs. The separate `add_all_vdwl()` and `add_all_elec()`
 methods are disabled for this model.
 
+For proteins, choose [how to treat native pairs](#nonbonded-interactions-between-native-pairs-u5)
+before calling `model.append_mol(protein)`.
+
 | Default force group | OpenMM force | Contributions |
 |---|---|---|
 | 11 | `CustomNonbondedForce` | Lennard-Jones (LJ), hydration and the short-range dielectric correction |
@@ -166,12 +169,8 @@ model.append_mol(protein)
 ```
 
 Omit `native_atom_ids` for IDs 1 through N in CA order. Import replaces
-the shadow search and determines the native exclusions unless
-`exclude_native_pairs=False`. The parser applies no additional
-`bonded_energy_scale` to the imported contacts. Calling
-`parse_mol(get_native_pairs=False)` on a reused SMOG parser clears its
-previous contact table before rebuilding exclusions. To keep the current
-contacts and only change exclusions, use `parse_exclusions()`.
+the shadow search. The parser applies no additional `bonded_energy_scale`
+to the imported contacts.
 
 Use shifted USER-SMOG rows of the form `id1 id2 ca epsilon mu sigma a cutoff`
 in LAMMPS real units. The [importer](openabc/utils/lammps.py) converts
@@ -179,6 +178,42 @@ lengths from Å to nm, sets `epsilon_G = 4.184 * epsilon` and uses
 `alpha_G = 4.184 * epsilon * a / 10**12` in kJ/mol nm¹². The existing
 Gaussian potential requires an explicit cutoff of `mu + 6*sigma`.
 Unknown IDs, self-pairs, duplicates and incompatible cutoffs raise errors.
+
+### Nonbonded interactions between native pairs (U5)
+
+`SMOGParser.parse_mol()` uses `exclude_native_pairs` to decide whether
+protein native contacts also receive ordinary nonbonded interactions.
+This choice applies to both shadow contacts and imported lists. In either
+case, `model.add_native_pairs()` adds the same Gaussian native potential
+(group 4).
+
+| `exclude_native_pairs` | Protein LJ (group 11) and electrostatics (group 12) |
+|---|---|
+| `True` (default) | Exclude each native pair from both interactions. |
+| `False` | Allow both interactions alongside the native potential, subject to the other exclusions. |
+
+The independent `exclude12`, `exclude13` and `exclude14` settings still
+apply. All three default to `True`, so a pair separated by one, two or
+three bonds stays excluded even with `exclude_native_pairs=False`.
+
+Xingcheng Lin's 1APL reference comparison used `False` to retain the
+ordinary interactions alongside native contacts. To use that convention
+with a LAMMPS list, replace the parsing step above with
+
+```python
+protein.parse_mol(
+    native_pair_file="ca_pair_list.txt",
+    native_atom_ids=ca_ids,
+    exclude_native_pairs=False,
+)
+```
+
+For shadow contacts, use `protein.parse_mol(exclude_native_pairs=False)`.
+If the protein is already parsed, call
+`protein.parse_exclusions(exclude_native_pairs=False)` before appending it
+to the model. Pass any custom `exclude12`, `exclude13` and `exclude14`
+values again when rebuilding exclusions. Calling
+`parse_mol(get_native_pairs=False)` clears the contact table itself.
 
 ### Frame import and energy reporting (U9, U10)
 
@@ -289,8 +324,9 @@ finite differences of the USER-SMOG expression was 5.33e-8 kJ/mol/nm.
 The [combined check](tests/check-explicit-ion/README.md#combined-1apl-check)
 used the 215-particle snapshot, the public 111-contact list, a 1.2 nm
 dielectric cutoff, a 4.5 nm PME cutoff and a PME tolerance of 1e-6.
-The short-range force and PME had the same 989 exclusions. The default
-shadow contacts give 990 exclusions. These are separate model inputs.
+The results below use the default `exclude_native_pairs=True`. The
+short-range force and PME had the same 989 exclusions. With the same
+setting, the default shadow contacts give 990 exclusions.
 
 | Quantity | OpenMM Reference (kJ/mol) |
 |---|---:|
