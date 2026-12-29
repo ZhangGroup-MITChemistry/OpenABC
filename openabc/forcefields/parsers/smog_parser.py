@@ -3,6 +3,7 @@ import pandas as pd
 import mdtraj
 from openabc.utils import parse_pdb, atomistic_pdb_to_ca_pdb, find_ca_pairs_from_atomistic_pdb
 from openabc.lib import _amino_acids
+from openabc.utils.lammps import read_lammps_native_pairs
 import sys
 import os
 
@@ -100,7 +101,7 @@ class SMOGParser(object):
         if exclude_native_pairs and hasattr(self, 'native_pairs'):
             for i, row in self.native_pairs.iterrows():
                 exclusions.append((int(row['a1']), int(row['a2'])))
-        exclusions = np.array(sorted(exclusions))
+        exclusions = sorted(exclusions)
         self.exclusions = pd.DataFrame(exclusions, columns=['a1', 'a2']).drop_duplicates(ignore_index=True)
         # for using with 3SPN2, also set self.protein_exclusions
         self.protein_exclusions = self.exclusions.copy()
@@ -108,14 +109,15 @@ class SMOGParser(object):
     def parse_mol(self, get_native_pairs=True, frame=0, radius=0.1, bonded_radius=0.05, cutoff=0.6, box=None, 
                   use_pbc=False, exclude12=True, exclude13=True, exclude14=True, exclude_native_pairs=True, 
                   mass_dict=_smog_amino_acid_mass_dict, charge_dict=_smog_amino_acid_charge_dict, 
-                  bonded_energy_scale=2.5):
+                  bonded_energy_scale=2.5, native_pair_file=None, native_atom_ids=None):
         """
         Parse molecule.
         
         Parameters
         ----------
         get_native_pairs : bool
-            Whether to get native pairs from atomistic pdb with shadow algorithm. 
+            Include native pairs from the supplied file or, by default,
+            from the shadow algorithm applied to the atomistic PDB.
         
         frame : int
             Frame index to compute native configuration parameters for both CG and atomistic models. 
@@ -157,8 +159,26 @@ class SMOGParser(object):
             Charge dictionary. 
         
         bonded_energy_scale : float or int
-            Bonded energy additional scale factor. 
+            Scale bonded energies and shadow contacts. Imported contacts
+            already include the energy scale.
+
+        native_pair_file : path or None
+            LAMMPS ca pair list in real units with shifted cutoffs.
+            Supply with get_native_pairs=True to bypass the shadow search.
+
+        native_atom_ids : iterable of int or None
+            LAMMPS IDs in local CA order. Defaults to 1 through N.
         """
+        if native_pair_file is not None:
+            if not get_native_pairs:
+                raise ValueError('native_pair_file requires get_native_pairs=True')
+            ids = range(1, len(self.atoms) + 1) if native_atom_ids is None else list(native_atom_ids)
+            if len(ids) != len(self.atoms):
+                raise ValueError('Expected one native_atom_ids entry per CA')
+            imported_pairs = read_lammps_native_pairs(native_pair_file, ids)
+        elif native_atom_ids is not None:
+            raise ValueError('native_atom_ids requires native_pair_file')
+
         # set bonds, angles, and dihedrals
         bonds, angles, dihedrals = [], [], []
         n_atoms = len(self.atoms.index)
@@ -195,7 +215,9 @@ class SMOGParser(object):
             row = dihedrals[i].tolist() + [3, 3 * (phi[i] + np.pi), 0.5 * bonded_energy_scale]
             self.protein_dihedrals.loc[len(self.protein_dihedrals.index)] = row
         # set native pairs
-        if get_native_pairs:
+        if native_pair_file is not None:
+            self.native_pairs = imported_pairs
+        elif get_native_pairs:
             print('Get native pairs with shadow algorithm.')
             self.native_pairs = find_ca_pairs_from_atomistic_pdb(
                 atomistic_pdb=self.atomistic_pdb,

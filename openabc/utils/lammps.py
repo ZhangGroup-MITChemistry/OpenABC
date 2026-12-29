@@ -3,6 +3,9 @@
 from numbers import Integral
 
 import numpy as np
+import pandas as pd
+
+from openabc.lib import _kcal_to_kj
 
 
 def _atom_index(atom_ids):
@@ -99,3 +102,45 @@ def read_lammps_dump(path, atom_ids, bonds=()):
             xyz /= 10
             _make_whole(xyz, lengths, graph)
             yield step, xyz, np.diag(lengths)
+
+
+def read_lammps_native_pairs(path, atom_ids):
+    """Read shifted USER-SMOG 'ca' contacts for native_pair_gaussian_term.
+
+    Rows contain id1 id2 ca epsilon mu sigma a cutoff in LAMMPS real units.
+    atom_ids gives the LAMMPS IDs in local CA order. Return zero-based pairs
+    in file order with parameters in kJ/mol, nm and kJ/mol nm^12.
+    """
+    index = _atom_index(atom_ids)
+    contacts = []
+    seen = set()
+    with open(path) as stream:
+        for line_number, line in enumerate(stream, 1):
+            fields = line.partition('#')[0].split()
+            if not fields:
+                continue
+            where = f'{path}:{line_number}'
+            if len(fields) != 8 or fields[2] != 'ca':
+                raise ValueError(f'{where} expected id1 id2 ca epsilon mu sigma a cutoff')
+            try:
+                pair = tuple(sorted(index[int(tag)] for tag in fields[:2]))
+                epsilon, mu, sigma, a, cutoff = map(float, fields[3:])
+            except (KeyError, ValueError) as exc:
+                raise ValueError(f'{where} unknown CA ID or malformed parameter') from exc
+            if pair[0] == pair[1] or pair in seen:
+                raise ValueError(f'{where} self-pair or duplicate contact')
+            seen.add(pair)
+            if (not np.isfinite([epsilon, mu, sigma, a, cutoff]).all()
+                    or min(epsilon, mu, sigma) <= 0 or a < 0):
+                raise ValueError(f'{where} invalid native pair parameters')
+            if not np.isclose(cutoff, mu + 6 * sigma, rtol=1e-10, atol=1e-10):
+                raise ValueError(f'{where} shifted cutoff must equal mu + 6*sigma')
+            # USER-SMOG multiplies BOTH attraction and repulsion by epsilon.
+            energy = epsilon * _kcal_to_kj
+            alpha = energy * a / 1e12
+            if not np.isfinite(alpha):
+                raise ValueError(f'{where} native pair coefficient overflow')
+            contacts.append((*pair, energy, mu / 10, sigma / 10, alpha))
+    if not contacts:
+        raise ValueError(f'{path} contains no ca contacts')
+    return pd.DataFrame(contacts, columns=['a1', 'a2', 'epsilon_G', 'mu', 'sigma_G', 'alpha_G'])

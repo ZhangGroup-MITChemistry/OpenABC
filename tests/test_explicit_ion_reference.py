@@ -8,7 +8,10 @@ import numpy as np
 
 from openabc.forcefields.explicit_ion_analysis import ExplicitIonEnergy
 from openabc.forcefields import SMOG3SPN2ExplicitIonModel
-from openabc.utils.lammps import read_lammps_dump
+from openabc.forcefields.parsers import SMOGParser
+from openabc.forcefields.functional_terms import native_pair_gaussian_term
+from openabc.utils import parse_pdb, write_pdb
+from openabc.utils.lammps import read_lammps_dump, read_lammps_native_pairs
 import test_explicit_ion
 from test_explicit_ion import make_system, mm, unit
 
@@ -190,3 +193,73 @@ ITEM: ATOMS type z id x y
             self.assertGreater(abs(before[0]), 1)
             for a, b in zip(before, after):
                 np.testing.assert_allclose(a, b, atol=1e-8, rtol=0)
+
+
+class TestNativePairs(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / 'ca_pair_list.txt'
+
+    def test_import_and_exclusions(self):
+        pdb = parse_pdb(str(test_explicit_ion.FIXTURE / '1apl.pdb'))
+        protein = str(self.path.with_name('protein.pdb'))
+        write_pdb(pdb.loc[pdb.chainID == 'C'].reset_index(drop=True), protein)
+        parser = SMOGParser.from_atomistic_pdb(protein, str(self.path.with_name('ca.pdb')),
+                                               default_parse=False)
+        self.path.write_text('# two different contacts\n45 2 ca 0.8962725 11.99987225 0.5 16777216 14.99987225\n'
+                             '6 11 ca 0.5 6.4 0.4 10000000 8.8 # second\n')
+        parser.parse_mol(native_pair_file=self.path, bonded_energy_scale=7)
+        contacts = parser.native_pairs
+        np.testing.assert_array_equal(contacts[['a1', 'a2']], [[1, 44], [5, 10]])
+        np.testing.assert_allclose(contacts[['epsilon_G', 'mu', 'sigma_G', 'alpha_G']],
+                                   [[0.8962725 * 4.184, 1.199987225, 0.05, 0.8962725 * 4.184 * 1.6777216e-5],
+                                    [2.092, 0.64, 0.04, 2.092e-5]], rtol=1e-12, atol=0)
+        self.assertEqual(parser.protein_bonds.k_bond.iloc[0], 140000)
+        self.assertIn((1, 44), set(map(tuple, parser.protein_exclusions.values)))
+        parser.parse_mol(native_pair_file=self.path, native_atom_ids=range(59, 0, -1),
+                         exclude_native_pairs=False)
+        np.testing.assert_array_equal(parser.native_pairs[['a1', 'a2']], [[14, 57], [48, 53]])
+        self.assertNotIn((14, 57), set(map(tuple, parser.protein_exclusions.values)))
+        for options in [dict(native_pair_file=self.path, get_native_pairs=False),
+                        dict(native_pair_file=self.path, native_atom_ids=[1, 2]),
+                        dict(native_atom_ids=range(1, 60))]:
+            with self.assertRaises(ValueError):
+                parser.parse_mol(**options)
+
+    def test_shifted_energy_force_and_periodicity(self):
+        # Evaluate USER-SMOG in Angstrom and kcal/mol independently of OpenABC.
+        self.path.write_text('82 31 ca 0.6 6 0.5 10000000 9\n')
+        contacts = read_lammps_native_pairs(self.path, [31, 82])
+        system = mm.System()
+        system.addParticle(1)
+        system.addParticle(1)
+        system.setDefaultPeriodicBoxVectors(*np.diag([4.0] * 3))
+        system.addForce(native_pair_gaussian_term(contacts, use_pbc=True))
+        context = mm.Context(system, mm.VerletIntegrator(0.001),
+                             mm.Platform.getPlatformByName('Reference'))
+
+        def potential(r):
+            g = np.exp(-0.5 * ((r - 6) / 0.5)**2)
+            return 0.6 * ((1 - g) * 1e7 / r**12 - g)
+
+        def shifted(nm):
+            return 4.184 * (potential(min(nm * 10, 9)) - potential(9))
+
+        for r in [0.36, 0.53, 0.6, 0.71, 0.89, 0.91]:
+            h = 1e-6
+            expected = (shifted(r - h) - shifted(r + h)) / (2 * h)
+            for image in (0, -4):
+                energy, force = evaluate(context, [[0, 0, 0], [image + r, 0, 0]])
+                self.assertAlmostEqual(energy, shifted(r), delta=1e-10)
+                np.testing.assert_allclose(force[:, 0], [-expected, expected], atol=1e-6, rtol=1e-9)
+
+    def test_invalid_lists(self):
+        row = '1 2 ca 0.5 6 0.5 1e7 9'
+        for bad in ['', row + '\n2 1 ca 0.5 6 0.5 1e7 9', row.replace('1 2', '2 2'),
+                    row.replace('1 2', '1 3'), row.replace('ca', 'morse'), row[:-2],
+                    row[:-1] + '8', row.replace('1e7', '-1'), row.replace('1e7', 'nan'),
+                    row.replace('0.5', '0'), row.replace('0.5', 'inf')]:
+            self.path.write_text(bad)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                read_lammps_native_pairs(self.path, [1, 2])
