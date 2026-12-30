@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 import numpy as np
+import pandas as pd
 
 from openabc.forcefields.explicit_ion_analysis import ExplicitIonEnergy
 from openabc.forcefields import SMOG3SPN2ExplicitIonModel
@@ -211,16 +212,44 @@ class TestNativePairs(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / 'ca_pair_list.txt'
 
-    def test_import_and_exclusions(self):
+    def make_parser(self):
         pdb = parse_pdb(str(test_explicit_ion.FIXTURE / '1apl.pdb'))
         protein = str(self.path.with_name('protein.pdb'))
         write_pdb(pdb.loc[pdb.chainID == 'C'].reset_index(drop=True), protein)
-        parser = SMOGParser.from_atomistic_pdb(protein, str(self.path.with_name('ca.pdb')),
-                                               default_parse=False)
+        return SMOGParser.from_atomistic_pdb(protein, str(self.path.with_name('ca.pdb')),
+                                             default_parse=False)
+
+    def test_skip_native_search_preserves_manual_contacts(self):
+        parser = self.make_parser()
+        parser.parse_mol(False)  # Legacy positional call on a fresh parser.
+        self.assertFalse(hasattr(parser, 'native_pairs'))
+        bonded = parser.protein_exclusions.copy()
+        contacts = pd.DataFrame([[1, 44, 3.0, 1.2, 0.05, 2e-5]],
+                                columns=['a1', 'a2', 'epsilon_G', 'mu', 'sigma_G', 'alpha_G'])
+        parser.native_pairs = contacts.copy()
+        parser.parse_mol(False)
+        pd.testing.assert_frame_equal(parser.native_pairs, contacts)
+        self.assertIn((1, 44), set(map(tuple, parser.protein_exclusions.values)))
+        parser.parse_mol(get_native_pairs=False, exclude_native_pairs=False)
+        pd.testing.assert_frame_equal(parser.native_pairs, contacts)
+        pd.testing.assert_frame_equal(parser.protein_exclusions, bonded)
+
+    def test_skip_native_search_preserves_shadow_contacts(self):
+        parser = self.make_parser()
+        parser.parse_mol()
+        contacts = parser.native_pairs.copy()
+        exclusions = parser.protein_exclusions.copy()
+        self.assertFalse(contacts.empty)
+        parser.parse_mol(get_native_pairs=False, bonded_energy_scale=7)
+        pd.testing.assert_frame_equal(parser.native_pairs, contacts)
+        pd.testing.assert_frame_equal(parser.protein_exclusions, exclusions)
+
+    def test_import_and_exclusions(self):
+        parser = self.make_parser()
         self.path.write_text('# two different contacts\n45 2 ca 0.8962725 11.99987225 0.5 16777216 14.99987225\n'
                              '6 11 ca 0.5 6.4 0.4 10000000 8.8 # second\n')
         parser.parse_mol(native_pair_file=self.path, bonded_energy_scale=7)
-        contacts = parser.native_pairs
+        contacts = parser.native_pairs.copy()
         np.testing.assert_array_equal(contacts[['a1', 'a2']], [[1, 44], [5, 10]])
         np.testing.assert_allclose(contacts[['epsilon_G', 'mu', 'sigma_G', 'alpha_G']],
                                    [[0.8962725 * 4.184, 1.199987225, 0.05, 0.8962725 * 4.184 * 1.6777216e-5],
@@ -228,8 +257,8 @@ class TestNativePairs(unittest.TestCase):
         self.assertEqual(parser.protein_bonds.k_bond.iloc[0], 140000)
         self.assertIn((1, 44), set(map(tuple, parser.protein_exclusions.values)))
         parser.parse_mol(get_native_pairs=False)
-        self.assertFalse(hasattr(parser, 'native_pairs'))
-        self.assertNotIn((1, 44), set(map(tuple, parser.protein_exclusions.values)))
+        pd.testing.assert_frame_equal(parser.native_pairs, contacts)
+        self.assertIn((1, 44), set(map(tuple, parser.protein_exclusions.values)))
         self.assertIn((1, 2), set(map(tuple, parser.protein_exclusions.values)))
         parser.parse_mol(native_pair_file=self.path, native_atom_ids=range(59, 0, -1),
                          exclude_native_pairs=False)

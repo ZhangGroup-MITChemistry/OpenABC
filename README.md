@@ -36,6 +36,9 @@ For `openabc.utils.insert.insert_molecules` (equivalent to `openabc.utils.insert
 
 ## Tutorials
 
+[Run a protein–DNA complex with explicit ions on a CPU](tutorials/SMOG-3SPN2-explicit-ion/README.md)
+and verify the potential energy from saved trajectory frames.
+
 Detailed tutorials with all the necessary input files are provided in "tutorials" directory. 
 
 

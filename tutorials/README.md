@@ -1,6 +1,8 @@
 # Tutorials
 
-This folder provides tutorials for setting up and performing simulations with MOFF, MRG or HPS models. Each tutorial includes jupyter notebooks and necessary input files. 
+These tutorials cover simulation setup and analysis with OpenABC models.
+
+- [SMOG + 3SPN2 with explicit ions](SMOG-3SPN2-explicit-ion/README.md) shows how to prepare 1APL, add salt, run short CPU dynamics and replay the saved energies.
 
 - MOFF-protein-condensate explains 
     1. setting simulations of a protein with both folded and disordered domains using MOFF; 

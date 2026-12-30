@@ -5,6 +5,9 @@ implements the explicit-ion model of Lin and Zhang [1] in OpenMM. It adds
 Na⁺ (`NA`), Mg²⁺ (`MG`) and Cl⁻ (`CL`) to coarse-grained protein and DNA.
 The model uses periodic electrostatics with explicit ions providing the screening.
 
+Start with the [1APL CPU tutorial](tutorials/SMOG-3SPN2-explicit-ion/README.md)
+to prepare the complex, add salt and verify the energy of saved frames.
+
 For a periodic system, call `model.parse_all_exclusions()` before
 `model.add_all_vdwl_elec()`. The latter adds both [nonbonded forces](openabc/forcefields/functional_terms/nonbonded_terms.py)
 with the same excluded pairs. The separate `add_all_vdwl()` and `add_all_elec()`
@@ -212,8 +215,13 @@ For shadow contacts, use `protein.parse_mol(exclude_native_pairs=False)`.
 If the protein is already parsed, call
 `protein.parse_exclusions(exclude_native_pairs=False)` before appending it
 to the model. Pass any custom `exclude12`, `exclude13` and `exclude14`
-values again when rebuilding exclusions. Calling
-`parse_mol(get_native_pairs=False)` clears the contact table itself.
+values again when rebuilding exclusions.
+
+`parse_mol(get_native_pairs=False)` skips the shadow search and preserves
+any existing contacts, including manually assigned or imported pairs.
+On a fresh parser created with `default_parse=False`, it leaves the protein
+without native contacts. In both cases, the parser rebuilds exclusions
+using the current call's `exclude_native_pairs` and bonded exclusion flags.
 
 ### Frame import and energy reporting (U9, U10)
 
@@ -271,7 +279,7 @@ still use the two-residue rule.
 
 ## Validation summary
 
-All 23 tests in the [model](tests/test_explicit_ion.py),
+All 25 tests in the [model](tests/test_explicit_ion.py),
 [reference tool](tests/test_explicit_ion_reference.py) and
 [integration](tests/test_explicit_ion_integration.py) suites passed locally
 on macOS with OpenMM 8.4 using CPU and Reference. Run them from the
@@ -345,6 +353,15 @@ Separately, using the default settings on this frame gave byte-identical
 System XML and identical Reference potential energy and forces compared
 with the version before these optional tools (commit `5c86930`).
 
+### OpenMM and LAMMPS on the same frame
+
+A [separate CPU comparison](tests/check-explicit-ion/README.md#cpu-comparison-with-lammps)
+used the public protein strengths and `exclude_native_pairs=False` on the
+215-particle snapshot. OpenMM gave −334.522437 kcal/mol and LAMMPS with
+PPPM 1e-7 gave −334.529464 kcal/mol. The difference of +0.007027 kcal/mol
+was predominantly electrostatic. The comparison uses different settings
+from the default regression above.
+
 ### Validation limits
 
 The public list has 111 contacts with ε about 3.75 kJ/mol. It shares 104
@@ -354,8 +371,9 @@ The December report used 112 contacts with ε of 2.5 kJ/mol in a different
 for this check. Matching contact counts alone cannot establish identity.
 
 The fixed cutoff reproduces the range of the archived LAMMPS correction.
-The tests do not reproduce the legacy LAMMPS energy shift, establish
-agreement of total energies and forces between engines or validate GPU execution.
+OpenABC does not reproduce the legacy LAMMPS energy shift. The single-frame
+comparison does not establish cross-engine force agreement, trajectory
+agreement or GPU behavior.
 
 ## Reference
 

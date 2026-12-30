@@ -17,7 +17,7 @@ from openabc.utils import parse_pdb, write_pdb
 from openabc.utils.lammps import read_lammps_dump
 
 
-def build_snapshot(native_path):
+def build_snapshot(native_path, *, bonded_energy_scale=2.5, exclude_native_pairs=True):
     atoms, xyz, dna = fixture.ExplicitIonTests.load_1apl_frame(dtype=np.float64)
     model = SMOG3SPN2ExplicitIonModel()
     with TemporaryDirectory() as tmp:
@@ -25,7 +25,8 @@ def build_snapshot(native_path):
         protein = str(Path(tmp) / 'protein.pdb')
         write_pdb(pdb.loc[pdb.chainID == 'C'].reset_index(drop=True), protein)
         parser = SMOGParser.from_atomistic_pdb(protein, str(Path(tmp) / 'ca.pdb'), default_parse=False)
-        parser.parse_mol(native_pair_file=native_path, native_atom_ids=atoms.id[:59])
+        parser.parse_mol(native_pair_file=native_path, native_atom_ids=atoms.id[:59],
+                         bonded_energy_scale=bonded_energy_scale, exclude_native_pairs=exclude_native_pairs)
         model.append_mol(parser)
         model.append_mol(dna)
         model.append_ions('NA', 32, coord=xyz[183:])

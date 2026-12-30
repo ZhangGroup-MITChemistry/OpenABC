@@ -118,7 +118,8 @@ class SMOGParser(object):
         get_native_pairs : bool
             Include native pairs from the supplied file or, by default,
             from the shadow algorithm applied to the atomistic PDB.
-            False clears any previous contacts before rebuilding exclusions.
+            False skips contact generation and preserves any existing
+            native_pairs table. Exclusions are rebuilt using the flags below.
         
         frame : int
             Frame index to compute native configuration parameters for both CG and atomistic models. 
@@ -232,8 +233,6 @@ class SMOGParser(object):
             self.native_pairs.loc[:, 'epsilon_G'] = 1.0 * bonded_energy_scale
             self.native_pairs.loc[:, 'sigma_G'] = 0.05
             self.native_pairs.loc[:, 'alpha_G'] = 1.6777216e-5 * bonded_energy_scale
-        elif hasattr(self, 'native_pairs'):
-            del self.native_pairs
         # set exclusions
         self.parse_exclusions(
             exclude12=exclude12,
